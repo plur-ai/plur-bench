@@ -1,0 +1,68 @@
+# plur-bench docker-compose
+#
+# Default service: `benchmark-runner` runs the matrix on CPU.
+# GPU profile: `docker compose --profile gpu up benchmark-runner-gpu`
+#   requires NVIDIA Container Toolkit on host.
+
+services:
+  benchmark-runner:
+    build: .
+    image: plur-bench:latest
+    container_name: plur-bench
+    volumes:
+      - ./corpus:/app/corpus
+      - ./results:/app/results
+      - ./config:/app/config:ro
+    env_file:
+      - .env
+    environment:
+      - PLUR_DISABLE_REACTIVATION=1
+      - NODE_OPTIONS=--max-old-space-size=12288
+    command: ["matrix"]
+    restart: "no"
+
+  # GPU variant for cross-encoder reranker acceleration.
+  # Same image with CUDA-enabled onnxruntime selected via env.
+  benchmark-runner-gpu:
+    profiles: ["gpu"]
+    build: .
+    image: plur-bench:latest
+    container_name: plur-bench-gpu
+    volumes:
+      - ./corpus:/app/corpus
+      - ./results:/app/results
+      - ./config:/app/config:ro
+    env_file:
+      - .env
+    environment:
+      - PLUR_DISABLE_REACTIVATION=1
+      - NODE_OPTIONS=--max-old-space-size=24576
+      - PLUR_ONNX_PROVIDER=cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: ["matrix"]
+    restart: "no"
+
+  # Optional full-Postgres + pgvector for experiments at scale.
+  # Useful for testing 3072d embeddings with halfvec/ivfflat indexes
+  # which PGLite (in-process WASM) can't run.
+  postgres:
+    profiles: ["postgres"]
+    image: pgvector/pgvector:pg16
+    container_name: plur-bench-postgres
+    environment:
+      POSTGRES_USER: plur
+      POSTGRES_PASSWORD: plur
+      POSTGRES_DB: plurbench
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+volumes:
+  postgres-data:

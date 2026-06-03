@@ -1,0 +1,19 @@
+# corpus is fetched at setup, not committed (260 MB+)
+corpus/longmemeval-source/
+corpus/longmemeval-s.yaml
+corpus/longmemeval-s-smoke.yaml
+
+# results are per-run output, not committed
+results/
+!results/.gitkeep
+
+# env contains secrets
+.env
+
+# node
+node_modules/
+*.log
+
+# misc
+.DS_Store
+*.swp

@@ -1,0 +1,39 @@
+# Benchmark matrix — which configs to run.
+#
+# Each `run` is a single execution. The runner iterates and saves results
+# under results/<timestamp>-<embedder>-<reranker>-<intent>-<scoring>/.
+#
+# Skip a run by commenting it out. Add new entries by appending to `runs`.
+
+corpus:
+  name: longmemeval-s
+  path: corpus/longmemeval-s.yaml
+  # Use n=30 for smoke-test runs that compare to historical numbers.
+  # Use n=500 (default) for publishable results.
+  iterations: null  # null = use the full corpus; set to 30 for smoke
+
+defaults:
+  intent_routing: on
+  scoring:
+    - deterministic
+    - canonical_doc
+    - llm_judge
+  llm_judge_model: claude-opus-4-7
+  llm_judge_runs: 3
+
+runs:
+  # ─── Local / no-API tier ─────────────────────────────────────
+  - { embedder: bge-small,        reranker: off }
+  - { embedder: bge-small,        reranker: bge-reranker-v2-m3 }
+  - { embedder: bge-base,         reranker: off }
+  - { embedder: bge-base,         reranker: bge-reranker-v2-m3 }
+  - { embedder: embedding-gemma,  reranker: off }
+  - { embedder: embedding-gemma,  reranker: bge-reranker-v2-m3 }
+
+  # ─── API tier ────────────────────────────────────────────────
+  - { embedder: openai-3-large,   reranker: off }
+  - { embedder: openai-3-large,   reranker: bge-reranker-v2-m3 }
+
+  # ─── Ablations ───────────────────────────────────────────────
+  - { embedder: bge-small,        reranker: off, search_mode: bm25,  label: "bm25-baseline" }
+  - { embedder: bge-small,        reranker: off, intent_routing: off, label: "intent-ablation" }

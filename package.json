@@ -1,0 +1,31 @@
+{
+  "name": "plur-bench",
+  "version": "0.1.0",
+  "description": "Reproducible benchmark harness for PLUR memory engine (LongMemEval-S, BEIR, ...). Designed for remote research-machine deployment.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-corpus": "./scripts/fetch-corpus.sh",
+    "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval-s.yaml --results-dir results",
+    "analyze": "python3 scripts/analyze.py results",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@plur-ai/core": "*",
+    "@huggingface/transformers": "^3.8.1",
+    "@electric-sql/pglite": "^0.4.6",
+    "js-yaml": "^4.1.0",
+    "openai": "^4.0.0",
+    "@anthropic-ai/sdk": "^0.30.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.0.0",
+    "typescript": "^5.5.0",
+    "@types/node": "^24.0.0",
+    "@types/js-yaml": "^4.0.9"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0"
+}
