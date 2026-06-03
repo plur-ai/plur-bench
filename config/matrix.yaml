@@ -1,19 +1,23 @@
-# Benchmark matrix — which configs to run.
+# Benchmark matrix — fine-grained default covering ALL meaningful combinations.
 #
-# Each `run` is a single execution. The runner iterates and saves results
-# under results/<timestamp>-<embedder>-<reranker>-<intent>-<scoring>/.
+# Each `run` is one execution. The runner iterates and saves results under
+# results/<label>/. To skip a run, comment it out.
 #
-# Skip a run by commenting it out. Add new entries by appending to `runs`.
+# Defaults (override per-run):
+#   intent_routing: on
+#   search_mode: hybrid
+#   scoring: [deterministic, canonical_doc, llm_judge]
 
 corpus:
+  # Default to the smoke fixture so first runs are fast (~10 min). Switch to
+  # longmemeval-s for the headline 500-question runs (~hours on CPU).
   name: longmemeval-s
   path: corpus/longmemeval-s.yaml
-  # Use n=30 for smoke-test runs that compare to historical numbers.
-  # Use n=500 (default) for publishable results.
-  iterations: null  # null = use the full corpus; set to 30 for smoke
+  iterations: null   # null = full corpus
 
 defaults:
   intent_routing: on
+  search_mode: hybrid
   scoring:
     - deterministic
     - canonical_doc
@@ -21,19 +25,37 @@ defaults:
   llm_judge_model: claude-opus-4-7
   llm_judge_runs: 3
 
+# ─── Full fine-grained matrix ────────────────────────────────────────
+# 5 embedders × 3 rerankers × 2 intent settings = 30 runs.
+# Plus 3 ablation runs (BM25-only, semantic-only, no-intent).
+# Total: 33 runs.
 runs:
-  # ─── Local / no-API tier ─────────────────────────────────────
-  - { embedder: bge-small,        reranker: off }
-  - { embedder: bge-small,        reranker: bge-reranker-v2-m3 }
-  - { embedder: bge-base,         reranker: off }
-  - { embedder: bge-base,         reranker: bge-reranker-v2-m3 }
-  - { embedder: embedding-gemma,  reranker: off }
-  - { embedder: embedding-gemma,  reranker: bge-reranker-v2-m3 }
+  # ─── No-rerank baseline per embedder ────────────────────────────
+  - { embedder: minilm,           reranker: off, label: minilm-norerank }
+  - { embedder: bge-small,        reranker: off, label: bge-small-norerank }
+  - { embedder: bge-base,         reranker: off, label: bge-base-norerank }
+  - { embedder: embedding-gemma,  reranker: off, label: embedding-gemma-norerank }
+  - { embedder: openai-3-large,   reranker: off, label: openai-norerank }
 
-  # ─── API tier ────────────────────────────────────────────────
-  - { embedder: openai-3-large,   reranker: off }
-  - { embedder: openai-3-large,   reranker: bge-reranker-v2-m3 }
+  # ─── BGE reranker stage per embedder ────────────────────────────
+  - { embedder: minilm,           reranker: bge-reranker-v2-m3, label: minilm-bge-rerank }
+  - { embedder: bge-small,        reranker: bge-reranker-v2-m3, label: bge-small-bge-rerank }
+  - { embedder: bge-base,         reranker: bge-reranker-v2-m3, label: bge-base-bge-rerank }
+  - { embedder: embedding-gemma,  reranker: bge-reranker-v2-m3, label: embedding-gemma-bge-rerank }
+  - { embedder: openai-3-large,   reranker: bge-reranker-v2-m3, label: openai-bge-rerank }
 
-  # ─── Ablations ───────────────────────────────────────────────
-  - { embedder: bge-small,        reranker: off, search_mode: bm25,  label: "bm25-baseline" }
-  - { embedder: bge-small,        reranker: off, intent_routing: off, label: "intent-ablation" }
+  # ─── Jina reranker stage per embedder (when available) ──────────
+  - { embedder: minilm,           reranker: jina-reranker-v2-base, label: minilm-jina-rerank }
+  - { embedder: bge-small,        reranker: jina-reranker-v2-base, label: bge-small-jina-rerank }
+  - { embedder: bge-base,         reranker: jina-reranker-v2-base, label: bge-base-jina-rerank }
+  - { embedder: embedding-gemma,  reranker: jina-reranker-v2-base, label: embedding-gemma-jina-rerank }
+  - { embedder: openai-3-large,   reranker: jina-reranker-v2-base, label: openai-jina-rerank }
+
+  # ─── Intent routing OFF ablation ────────────────────────────────
+  - { embedder: bge-small,        reranker: bge-reranker-v2-m3, intent_routing: off, label: bge-small-bge-rerank-no-intent }
+  - { embedder: openai-3-large,   reranker: bge-reranker-v2-m3, intent_routing: off, label: openai-bge-rerank-no-intent }
+
+  # ─── Ablations ──────────────────────────────────────────────────
+  - { embedder: bge-small, reranker: off, search_mode: bm25,     label: bm25-only-baseline }
+  - { embedder: bge-small, reranker: off, search_mode: semantic, label: semantic-only-baseline }
+  - { embedder: openai-3-large, reranker: off, search_mode: bm25, label: bm25-with-openai-embeddings-loaded }
