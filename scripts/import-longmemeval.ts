@@ -288,9 +288,13 @@ interface CliArgs {
 function parseCliArgs(argv: string[]): CliArgs {
   const args: CliArgs = {}
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--input' && argv[i + 1]) args.input = argv[++i]
-    else if (argv[i] === '--output' && argv[i + 1]) args.output = argv[++i]
-    else if (argv[i] === '--smoke-output' && argv[i + 1]) args.smokeOutput = argv[++i]
+    const takeValue = (flag: string): string => {
+      if (argv[i + 1] == null) throw new Error(`Missing value for ${flag}`)
+      return argv[++i]
+    }
+    if (argv[i] === '--input') args.input = takeValue('--input')
+    else if (argv[i] === '--output') args.output = takeValue('--output')
+    else if (argv[i] === '--smoke-output') args.smokeOutput = takeValue('--smoke-output')
   }
   return args
 }

@@ -40,7 +40,7 @@ else
     --local-dir "$CORPUS_DIR/longmemeval-source"
 fi
 
-SRC_JSON="$(find "$CORPUS_DIR/longmemeval-source" -type f \( -name 'longmemeval_s.json' -o -name 'longmemeval_s' \) | head -n 1 || true)"
+SRC_JSON="$(find "$CORPUS_DIR/longmemeval-source" -maxdepth 3 -type f \( -name 'longmemeval_s.json' -o -name 'longmemeval_s' \) | head -n 1 || true)"
 if [ -z "$SRC_JSON" ]; then
   echo "[fetch] failed: could not find longmemeval_s.json after download"
   exit 1
