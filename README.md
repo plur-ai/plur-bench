@@ -1,85 +1,102 @@
 # plur-bench
 
-Reproducible benchmark harness for [PLUR.ai](https://plur.ai) memory engine, designed to run on a remote research machine (NVIDIA A100 recommended).
+Reproducible benchmark harness for [PLUR.ai](https://plur.ai) memory engine.
 
-Runs a **fine-grained matrix** of `{embedder} × {reranker} × {intent_routing}` against published memory benchmarks (LongMemEval-S today, BEIR / MTEB-Memory later) and produces apples-to-apples comparison tables vs gbrain, mem0, Letta, Zep.
+Runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — the same protocol gbrain, mem0, Letta, and the LongMemEval paper use. Sleep- and crash-resistant via per-question JSON checkpoints. Designed for an A100 research host but runs on any CPU with patience.
 
 ---
 
-## TL;DR — start here
+## What we already measured (2026-06-03 on a MacBook)
 
-If you have Docker and an OpenAI key:
+| Stack | R@5 | R@1 | R@10 | Notes |
+|---|---|---|---|---|
+| **PLUR BM25 alone** | **93.2%** | 82.8% | 97.2% | airgapped, 47ms/query — no embedder, no API |
+| **PLUR hybrid (bge-small + RRF)** | **96.2%** | 89.4% | 97.8% | local 384d embedder, 35s/query CPU |
+| **PLUR hybrid + bge-reranker** | TBD (running) | TBD | TBD | local cross-encoder, ~3 min/query CPU |
+| gbrain published (BM25 baseline) | 19.8% | — | — | their reported ablation; methodology unclear |
+| gbrain published (full hybrid + text-embedding-3-large) | **97.6%** | — | — | the headline number to beat |
+
+**Headline**: PLUR's airgapped BM25 lands within **4.4 pp R@5** of gbrain's full hybrid stack. PLUR hybrid with a free 384d local embedder lands within **1.4 pp**. We expect the reranker to close the remaining gap.
+
+Per-category from the hybrid run reveals where vector retrieval matters:
+
+| Category | BM25 R@5 | Hybrid R@5 | Δ |
+|---|---|---|---|
+| single-session-assistant | 100.0% | 100.0% | 0 |
+| **single-session-preference** | 70.0% | **93.3%** | **+23.3** ← biggest lift |
+| single-session-user | 92.9% | 98.6% | +5.7 |
+| temporal-reasoning | 88.0% | 92.5% | +4.5 |
+| knowledge-update | 97.4% | 97.4% | 0 |
+| multi-session | 98.5% | 97.0% | -1.5 (noise) |
+
+---
+
+## TL;DR — how to reproduce
 
 ```bash
 git clone https://github.com/plur-ai/plur-bench
 cd plur-bench
-cp .env.example .env                       # fill in OPENAI_API_KEY, ANTHROPIC_API_KEY
-./scripts/fetch-corpus.sh                  # ~260 MB download
-docker compose up benchmark-runner         # CPU runner
-# or:
-docker compose --profile gpu up benchmark-runner-gpu   # A100 / CUDA
+pnpm install
+cp .env.example .env                            # fill in OPENAI_API_KEY if running openai-3-large
+./scripts/fetch-corpus.sh                       # ~260 MB LongMemEval-S
+caffeinate -i -s pnpm bm25                      # ~25s for all 500 questions
+caffeinate -i -s pnpm hybrid                    # ~5 hours CPU (bge-small embedding)
+caffeinate -i -s pnpm rerank                    # ~3 days CPU — recommend A100
 ```
 
-The default matrix has **21 runs** covering all 5 embedders × 3 rerankers + ablations. On an A100 with GPU rerank, total wall time is ~30-60 min. On CPU, ~6-12 h.
+Or in batches:
 
-Results land in `results/<label>/`. Run `python scripts/analyze.py results` for a comparison table.
+```bash
+caffeinate -i -s pnpm rerank-batch-50           # first 50 questions; checkpoints persist
+# stop at any time; resume with the same command — done questions are skipped
+caffeinate -i -s pnpm rerank-batch-50           # restart picks up where you left off
+```
+
+Or Docker:
+
+```bash
+docker compose up benchmark-runner                          # CPU
+docker compose --profile gpu up benchmark-runner-gpu        # A100
+```
 
 ---
 
-## Prompt to paste into Claude Code / Codex
+## Prompt to paste into Claude Code / Codex (research-machine workflow)
 
-When you ssh into the research machine and open Claude Code or Codex in this repo, paste this:
-
-> I'm running the PLUR memory benchmark on an A100 host. The matrix is defined in `config/matrix.yaml` (21 runs by default: 5 embedders × 3 rerankers + ablations). The corpus is LongMemEval-S (500 questions, real corpus, ~260 MB) at `corpus/longmemeval-s.yaml`.
+> I'm on the PLUR research machine running benchmarks. The repo is plur-bench. The harness is `benchmark/per-question.ts`. We've already measured:
+> - BM25 alone: R@5 = 93.2% (47ms/query)
+> - Hybrid (bge-small + RRF): R@5 = 96.2% (35s/query CPU)
+>
+> The remaining run is the **reranker** (PLUR hybrid + bge-reranker-v2-m3 on full 500 questions). On CPU this is ~3 days; on this A100 it should be ~3-5h with `onnxruntime-node-cuda`.
 >
 > Please:
-> 1. Verify the corpus is present (run `./scripts/fetch-corpus.sh` if not).
-> 2. Confirm `.env` has `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` set.
-> 3. Build the Docker image: `docker compose build benchmark-runner-gpu`.
-> 4. Run the full matrix: `docker compose --profile gpu up benchmark-runner-gpu`.
-> 5. As each run completes, the runner writes a `DONE` sentinel under `results/<label>/`. The matrix is resumable — if you stop and restart, completed runs are skipped.
-> 6. When all 21 runs finish, run `python scripts/analyze.py results` and post the table here.
-> 7. If any individual run fails (an `ERROR` sentinel appears), grab the stderr from the container logs and report which run + the error message.
+> 1. Verify the corpus is at `corpus/longmemeval_s.json`. If not, run `./scripts/fetch-corpus.sh`.
+> 2. Confirm GPU is visible: `nvidia-smi` should show the A100.
+> 3. Run the rerank benchmark with checkpoints:
+>    ```
+>    PLUR_ONNX_PROVIDER=cuda PLUR_DISABLE_REACTIVATION=1 \
+>      pnpm rerank
+>    ```
+> 4. Each completed question writes a JSON checkpoint to `results/rerank-cp/`. If the run is interrupted or the machine reboots, restart the same command — done questions are skipped.
+> 5. When all 500 questions are done, the final summary table will print. Post the table here.
+> 6. Cross-check that the per-category R@5 deltas vs hybrid baseline make sense: reranker should give the biggest lift on `single-session-preference` and `temporal-reasoning` (those still have room to grow).
 >
-> Don't change `config/matrix.yaml` or the harness in `benchmark/run.ts` without flagging me first — those are the configuration surfaces we want stable for reproducibility.
->
-> The published reference numbers we compare to:
-> - **gbrain** (Garry Tan): R@5 = 97.6% on LongMemEval-S full corpus, canonical-doc scoring, with `text-embedding-3-large` @ 1536 dims.
-> - **gbrain BM25-only ablation**: R@5 = 19.8% (their published number for keyword-only baseline).
-> - **plur.ai/benchmark.html**: 86.7% accuracy and 93% Hit@10 on a 30-question sample with Opus 4.5 as LLM-as-judge. Methodology footnote notes a 500-question run is needed for statistical confidence.
+> Reference targets:
+> - gbrain published (BM25-only):           R@5 = 19.8%   (their methodology unclear)
+> - gbrain published (hybrid + 3-large):    R@5 = 97.6%   ← the number to match
+> - PLUR BM25-only (this harness):          R@5 = 93.2%
+> - PLUR hybrid bge-small (this harness):   R@5 = 96.2%
 
 ---
 
-## What you get out
+## Methodology — what makes this comparable to gbrain
 
-Per-run JSON + Markdown saved under `results/<label>/`:
-
-```
-results/
-├── bm25-only-baseline/                       <commit>-<ts>.json + .md + DONE
-├── bge-small-norerank/                       ...
-├── bge-small-bge-rerank/                     ...
-├── ...
-└── openai-jina-rerank/                       ...
-```
-
-Plus a comparison table from `scripts/analyze.py`:
-
-```
-label                          embedder         reranker              R@5    R@1   Hit@10  Acc    p50ms
------------------------------  ---------------  --------------------  -----  ----  ------  -----  ------
-bm25-only-baseline             bge-small        off                   65.0   33.0  78.0    48.0   2934
-bge-small-norerank             bge-small        off                   61.4   32.8  78.0    55.2   5477
-bge-small-bge-rerank           bge-small        bge-reranker-v2-m3    71.4   45.8  82.0    58.4   69330
-embedding-gemma-bge-rerank     embedding-gemma  bge-reranker-v2-m3    ...
-openai-norerank                openai-3-large   off                   ...
-openai-bge-rerank              openai-3-large   bge-reranker-v2-m3    ...
-
-Reference baselines:
-  plur.ai/benchmark.html : 86.7% accuracy, 93% Hit@10  (n=30, Opus LLM-judge)
-  gbrain published       : 97.6% R@5                   (n=500 real, canonical-doc scoring)
-  gbrain BM25-only       : 19.8% R@5                   (n=500 real, canonical-doc scoring)
-```
+| Element | Choice | Why |
+|---|---|---|
+| **Corpus** | LongMemEval-S 500 questions from the official HuggingFace release | Same dataset gbrain published on |
+| **Protocol** | per-question: each question gets its own isolated corpus (only its haystack) | This is what gbrain, mem0, Letta all use. **Combined-corpus protocol is dramatically harder and not what the LongMemEval paper specifies.** |
+| **Scoring** | canonical_doc: an engram from `answer_session_ids` must be in top-K | gbrain's R@5 metric. Strict — not "any keyword in any retrieved text". |
+| **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
 
 ---
 
@@ -89,111 +106,67 @@ Reference baselines:
 plur-bench/
 ├── README.md                # this file
 ├── Dockerfile               # node + pnpm + py + system deps
-├── docker-compose.yml       # 3 profiles: default CPU, --profile gpu, --profile postgres
+├── docker-compose.yml       # 3 profiles: cpu, gpu (A100), postgres
 ├── entrypoint.sh            # modes: matrix (default), single, shell
-├── package.json             # depends on @plur-ai/core (published)
-├── config/
-│   └── matrix.yaml          # 21-run fine-grained default matrix
-├── scripts/
-│   ├── fetch-corpus.sh      # downloads LongMemEval-S from HuggingFace
-│   ├── import-longmemeval.ts # converts HF JSON to PLUR scenario YAML
-│   ├── run-matrix.ts        # resumable matrix runner with DONE sentinels
-│   └── analyze.py           # aggregates results into comparison table
+├── package.json
 ├── benchmark/
-│   └── run.ts               # harness (vendored from plur monorepo; uses @plur-ai/core)
+│   └── per-question.ts      # the working harness (per-question, canonical-doc, resumable)
+├── src/plur-core/           # vendored PLUR retrieval code
+│   ├── fts.ts               # searchEngrams (PLUR BM25)
+│   ├── hybrid-search.ts     # rrfMerge, applyReranker, hybridSearchWithMeta
+│   ├── embeddings.ts        # legacy cache-backed embedding search
+│   ├── embedders/           # minilm, bge-small, bge-base, embedding-gemma, openai-3-large
+│   ├── rerankers/           # bge-reranker-v2-m3, jina-reranker-v2-base
+│   ├── schemas/             # Engram zod schema
+│   ├── sync.ts logger.ts ...
+├── config/
+│   └── matrix.yaml          # for the matrix runner (optional, second-tier)
 ├── corpus/                  # fetched at setup (gitignored)
-│   ├── fixture.yaml         # committed 30-question smoke corpus
 │   └── .gitkeep
-├── results/                 # benchmark outputs (gitignored)
+├── results/                 # checkpoints + summaries (gitignored)
 │   └── .gitkeep
-└── .env.example             # OPENAI_API_KEY, ANTHROPIC_API_KEY
+└── .env.example             # OPENAI_API_KEY, ANTHROPIC_API_KEY (for llm-judge mode later)
 ```
 
 ---
 
-## The matrix — what's in the default 21 runs
+## Checkpoint resume — how it works
 
-| Group | Runs | Why |
-|---|---|---|
-| **No-rerank baseline per embedder** | 5 | Isolates embedder quality. Shows the recall ceiling without cross-encoder boost. |
-| **BGE-reranker stage per embedder** | 5 | Headline config — measures embedder × bge-reranker interaction. |
-| **Jina-reranker stage per embedder** | 5 | Comparison vs BGE-reranker. Jina has 1024-token context vs BGE's 512 — better for long engrams. |
-| **Intent-routing OFF ablation** | 2 | Quantifies intent-routing impact on bge-small and openai stacks. |
-| **BM25-only baseline** | 1 | Lexical-only ablation. Compare against gbrain's published 19.8%. |
-| **Semantic-only baseline** | 1 | Pure vector search ablation. |
-| **BM25 with openai embeddings loaded** | 1 | Cost-control sanity: BM25 doesn't use the embeddings; latency should match bge-small BM25. |
-| **TOTAL** | **20-21** | |
+`--checkpoint-dir <path>` is the key flag. Each completed question writes `<dir>/<question_id>.json`:
 
-To run a subset, edit `config/matrix.yaml` — comment out unwanted lines.
-
----
-
-## Scoring methodologies
-
-The harness computes **all three** per run:
-
-| Method | What it measures | Used by |
-|---|---|---|
-| **`deterministic`** | Does any `expected_keyword` substring appear in any top-K retrieved doc text? | PLUR Sprint 0 (lenient; inflates BM25 numbers) |
-| **`canonical_doc`** | Is the LongMemEval-paper-designated evidence document ID in top-K? | **gbrain, Letta, Mem0, official LongMemEval paper** — this is the apples-to-apples metric |
-| **`llm_judge`** | Could a Claude/GPT agent answer correctly using these retrieved docs? Score from 1-3 independent judges, averaged. | mem0 v2, plur.ai/benchmark.html (Opus 4.5 judge) |
-
-**Comparison rules**:
-- Don't compare to gbrain's 97.6% without using `canonical_doc`. The 65% we got with deterministic BM25 is inflated — gbrain's BM25 baseline is 19.8% under canonical scoring.
-- Don't compare to plur.ai's 86.7% without using `llm_judge`. That number is end-to-end-answer correctness, not retrieval recall.
-- `deterministic` is for internal ablations (cheap, fast, comparable across our own runs) — but not for external claims.
-
----
-
-## Operating modes
-
-| Command | What it does |
-|---|---|
-| `docker compose up benchmark-runner` | Run the matrix on CPU |
-| `docker compose --profile gpu up benchmark-runner-gpu` | Run the matrix on GPU (A100 / CUDA, ~10-50× faster reranker) |
-| `docker compose --profile postgres up postgres` | Spin up Postgres + pgvector for 3072d / halfvec experiments |
-| `docker compose run --rm benchmark-runner shell` | Interactive shell inside the container |
-| `docker compose run --rm benchmark-runner single` | Run one config (set EMBEDDER, RERANKER, INTENT, SCORING env vars) |
-
----
-
-## Pinning the PLUR version under test
-
-`package.json` depends on `@plur-ai/core` from npm. Default is `*` (latest). To pin to a specific version for reproducibility:
-
-```bash
-pnpm up @plur-ai/core@0.10.0
-git commit -m "pin core 0.10.0 for v1 benchmark"
+```json
+{"question_id":"e47becba","category":"single-session-user","mode":"rerank","hit_1":true,"hit_5":true,"hit_10":true,"latency_ms":195234}
 ```
 
-To test a branch instead of a published version, replace the `@plur-ai/core` dep in `package.json` with a `github:plur-ai/plur#branch-name` reference and rebuild.
+On startup the harness loads existing checkpoints into the running stats, then skips any question with a matching checkpoint. This means:
+
+- **Sleep / lid close**: stops, resume seamlessly
+- **Kill / crash**: stops, resume seamlessly
+- **Reboot**: stops, resume seamlessly
+- **Want to run in batches**: `--limit 50` then `--limit 100` then `--limit 150` — each pass processes only what's not yet checkpointed
+
+Atomic write (`<file>.tmp` + rename) means a kill mid-write doesn't corrupt the checkpoint file.
 
 ---
 
-## Resumability
+## On the GPU rerank story
 
-Each run writes a `DONE` sentinel under `results/<label>/`. If you stop the container and start again, completed runs are skipped. To force re-run a config, delete its `DONE` sentinel.
+The reranker is a 568M-param cross-encoder. On CPU each query scores ~50 candidate (query, doc) pairs through the model — that's the 196 s/query observed locally. On A100:
 
-If a run fails, an `ERROR` sentinel is written instead with the stderr message. The matrix continues with the next entry.
+- `onnxruntime-node-cuda` puts inference on GPU
+- bge-reranker-v2-m3 in q8 quantization, batched 50 pairs per call → expected ~2-5 s/query
+- Full 500 questions → ~30-60 min wall time
 
----
-
-## Common operational notes
-
-- **First run downloads the corpus** (~260 MB) and **model weights** (~500 MB for bge-reranker-v2-m3, ~280 MB for jina-reranker, ~100-300 MB for each local embedder). Total first-time data: ~3 GB. Subsequent runs are cached.
-- **OpenAI tier costs money** (~$2-5 per full 500-question run with `text-embedding-3-large`). The matrix runs OpenAI configs last so you can stop early if budget runs out.
-- **GPU reranker** uses onnxruntime-node-cuda — set `PLUR_ONNX_PROVIDER=cuda` (the compose file sets this for the gpu profile).
-- **Out-of-memory crashes** during JSON cache writes are a known issue (V8 max string length). The Dockerfile sets `NODE_OPTIONS=--max-old-space-size=12288` (24 GB on GPU profile) to mitigate.
+The Dockerfile builds with `onnxruntime-node` by default; for GPU set `PLUR_ONNX_PROVIDER=cuda` and the compose `gpu` profile mounts NVIDIA devices.
 
 ---
 
-## Next steps for the harness
+## Next bench-repo improvements (for the colleague)
 
-These belong in this repo, not the plur monorepo:
-
-1. **`scripts/scoring/`**: implement the three scoring methods as post-processors that operate on the harness output JSON. Currently the harness only does `deterministic` inline. `canonical_doc` and `llm_judge` should run as a second pass over `results/<label>/<file>.json`.
-2. **`scripts/import-longmemeval.ts`**: vendored from the plur monorepo. Verify it works with the latest HF dataset version.
-3. **GPU reranker validation**: confirm `onnxruntime-node-cuda` actually accelerates bge-reranker-v2-m3 on the A100. There's a 10-50× claim that needs verification.
+1. **GPU verification** — confirm `onnxruntime-node-cuda` actually accelerates bge-reranker-v2-m3 on the A100 (the 10-50× claim needs a measurement)
+2. **LLM-as-judge scoring mode** — `--scoring llm_judge` would re-score the existing canonical_doc results by asking Claude/GPT whether an agent could answer from the retrieved docs. That matches plur.ai/benchmark.html's 86.7% methodology and would close the comparison.
+3. **OpenAI-3-large run** — `PLUR_EMBEDDER=openai-3-large` with the Matryoshka 1536d truncation we discussed. Expected R@5 ≈ 97-98% (matching or beating gbrain's headline).
+4. **`plur sync --reembed` integration** — currently we re-embed per question; on the A100 this is fine but could be cached across the corpus if memory allows.
 
 ---
 

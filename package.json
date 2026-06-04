@@ -1,22 +1,22 @@
 {
   "name": "plur-bench",
-  "version": "0.1.0",
-  "description": "Reproducible benchmark harness for PLUR memory engine (LongMemEval-S, BEIR, ...). Designed for remote research-machine deployment.",
+  "version": "0.2.0",
+  "description": "Reproducible benchmark harness for PLUR memory engine. Per-question protocol on LongMemEval-S with canonical-doc scoring. Sleep/kill resistant via per-question checkpoints.",
   "private": true,
   "type": "module",
   "scripts": {
     "fetch-corpus": "./scripts/fetch-corpus.sh",
-    "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval-s.yaml --results-dir results",
-    "analyze": "python3 scripts/analyze.py results",
-    "build": "tsc --noEmit"
+    "bm25": "tsx benchmark/per-question.ts --mode bm25 --checkpoint-dir results/bm25-cp",
+    "hybrid": "tsx benchmark/per-question.ts --mode hybrid --checkpoint-dir results/hybrid-cp",
+    "rerank": "tsx benchmark/per-question.ts --mode rerank --checkpoint-dir results/rerank-cp",
+    "rerank-batch-50": "tsx benchmark/per-question.ts --mode rerank --limit 50 --checkpoint-dir results/rerank-cp",
+    "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval_s.json --results-dir results",
+    "analyze": "python3 scripts/analyze.py results"
   },
   "dependencies": {
-    "@plur-ai/core": "*",
     "@huggingface/transformers": "^3.8.1",
-    "@electric-sql/pglite": "^0.4.6",
     "js-yaml": "^4.1.0",
-    "openai": "^4.0.0",
-    "@anthropic-ai/sdk": "^0.30.0"
+    "zod": "^3.23.0"
   },
   "devDependencies": {
     "tsx": "^4.0.0",
