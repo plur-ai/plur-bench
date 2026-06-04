@@ -31,15 +31,17 @@ else
   echo "[fetch] Hugging Face CLI not found; installing via pip..."
   python3 -m pip install --user --quiet huggingface_hub
   export PATH="$HOME/.local/bin:$PATH"
+  if ! command -v hf >/dev/null 2>&1; then
+    echo "[fetch] failed: installed huggingface_hub but 'hf' is still unavailable"
+    echo "[fetch] ensure \$HOME/.local/bin is on PATH and retry"
+    exit 1
+  fi
   hf download xiaowu0162/longmemeval --repo-type dataset \
     --local-dir "$CORPUS_DIR/longmemeval-source"
 fi
 
-SRC_JSON="$CORPUS_DIR/longmemeval-source/data/longmemeval_s.json"
-if [ ! -f "$SRC_JSON" ]; then
-  SRC_JSON="$CORPUS_DIR/longmemeval-source/longmemeval_s.json"
-fi
-if [ ! -f "$SRC_JSON" ]; then
+SRC_JSON="$(find "$CORPUS_DIR/longmemeval-source" -type f \( -name 'longmemeval_s.json' -o -name 'longmemeval_s' \) | head -n 1 || true)"
+if [ -z "$SRC_JSON" ]; then
   echo "[fetch] failed: could not find longmemeval_s.json after download"
   exit 1
 fi
