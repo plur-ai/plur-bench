@@ -37,7 +37,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import yaml from '../../packages/core/node_modules/js-yaml/index.js'
+import yaml from 'js-yaml'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -279,11 +279,29 @@ function pickSmokeEntries(all: LMEEntry[], perCategory = 5): LMEEntry[] {
 
 // ─── Main ───────────────────────────────────────────────────────────
 
+interface CliArgs {
+  input?: string
+  output?: string
+  smokeOutput?: string
+}
+
+function parseCliArgs(argv: string[]): CliArgs {
+  const args: CliArgs = {}
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--input' && argv[i + 1]) args.input = argv[++i]
+    else if (argv[i] === '--output' && argv[i + 1]) args.output = argv[++i]
+    else if (argv[i] === '--smoke-output' && argv[i + 1]) args.smokeOutput = argv[++i]
+  }
+  return args
+}
+
 function main() {
+  const cli = parseCliArgs(process.argv.slice(2))
   // benchmark/data/longmemeval-source/longmemeval_s — note: the HF download
   // saves the file without an extension, but it is plain JSON.
-  const repoRoot = path.resolve(__dirname, '..', '..')
+  const repoRoot = path.resolve(__dirname, '..')
   const srcCandidates = [
+    ...(cli.input ? [path.resolve(cli.input)] : []),
     path.join(repoRoot, 'benchmark', 'data', 'longmemeval-source', 'longmemeval_s'),
     path.join(repoRoot, 'benchmark', 'data', 'longmemeval-source', 'longmemeval_s.json'),
   ]
@@ -320,28 +338,34 @@ Download with:
   console.log(`      total                            ${scenarios.length}`)
 
   const dataDir = path.join(repoRoot, 'benchmark', 'data')
-  const fullOut = path.join(dataDir, 'longmemeval-s.yaml')
-  const smokeOut = path.join(dataDir, 'longmemeval-s-smoke.yaml')
+  const fullOut = cli.output ? path.resolve(cli.output) : path.join(dataDir, 'longmemeval-s.yaml')
+  const smokeOut = cli.smokeOutput
+    ? path.resolve(cli.smokeOutput)
+    : (cli.output ? null : path.join(dataDir, 'longmemeval-s-smoke.yaml'))
 
   console.log(`[3/4] Writing full corpus: ${path.relative(repoRoot, fullOut)}`)
+  fs.mkdirSync(path.dirname(fullOut), { recursive: true })
   // noRefs avoids YAML anchors which break round-tripping in some loaders.
   // lineWidth -1 keeps long content on a single line for diff-ability.
   fs.writeFileSync(fullOut, yaml.dump(scenarios, { noRefs: true, lineWidth: -1 }))
   const fullSize = fs.statSync(fullOut).size
   console.log(`      ${(fullSize / (1024 * 1024)).toFixed(1)} MB`)
 
-  console.log(`[4/4] Writing smoke subset: ${path.relative(repoRoot, smokeOut)}`)
-  // Smoke subset: 5 scenarios per category, capped at 6 haystack sessions each
-  // (every answer session + early distractors). Trims ~15 MB → ~few hundred KB
-  // so unit tests can load it cheaply while still exercising real schema.
-  const smokeEntries = pickSmokeEntries(entries, 5)
-  const smoke = smokeEntries.map(e => convertEntry(e, {
-    maxSessionsPerScenario: 6,
-    capMode: 'answer_plus_first',
-  }))
-  fs.writeFileSync(smokeOut, yaml.dump(smoke, { noRefs: true, lineWidth: -1 }))
-  const smokeSize = fs.statSync(smokeOut).size
-  console.log(`      ${smoke.length} scenarios, ${(smokeSize / 1024).toFixed(1)} KB`)
+  if (smokeOut) {
+    console.log(`[4/4] Writing smoke subset: ${path.relative(repoRoot, smokeOut)}`)
+    // Smoke subset: 5 scenarios per category, capped at 6 haystack sessions each
+    // (every answer session + early distractors). Trims ~15 MB → ~few hundred KB
+    // so unit tests can load it cheaply while still exercising real schema.
+    const smokeEntries = pickSmokeEntries(entries, 5)
+    const smoke = smokeEntries.map(e => convertEntry(e, {
+      maxSessionsPerScenario: 6,
+      capMode: 'answer_plus_first',
+    }))
+    fs.mkdirSync(path.dirname(smokeOut), { recursive: true })
+    fs.writeFileSync(smokeOut, yaml.dump(smoke, { noRefs: true, lineWidth: -1 }))
+    const smokeSize = fs.statSync(smokeOut).size
+    console.log(`      ${smoke.length} scenarios, ${(smokeSize / 1024).toFixed(1)} KB`)
+  }
 
   console.log('\nDone.')
 }
