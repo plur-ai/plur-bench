@@ -6,10 +6,14 @@
   "type": "module",
   "scripts": {
     "fetch-corpus": "./scripts/fetch-corpus.sh",
+    "test": "tsx --test benchmark/*.test.ts",
     "bm25": "tsx benchmark/per-question.ts --mode bm25 --checkpoint-dir results/bm25-cp",
     "hybrid": "tsx benchmark/per-question.ts --mode hybrid --checkpoint-dir results/hybrid-cp",
     "rerank": "tsx benchmark/per-question.ts --mode rerank --checkpoint-dir results/rerank-cp",
     "rerank-batch-50": "tsx benchmark/per-question.ts --mode rerank --limit 50 --checkpoint-dir results/rerank-cp",
+    "bm25:chunk": "tsx benchmark/per-question.ts --mode bm25 --granularity chunk --checkpoint-dir results/bm25-chunk-cp",
+    "hybrid:chunk": "tsx benchmark/per-question.ts --mode hybrid --granularity chunk --checkpoint-dir results/hybrid-chunk-cp",
+    "rerank:chunk": "tsx benchmark/per-question.ts --mode rerank --granularity chunk --checkpoint-dir results/rerank-chunk-cp",
     "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval_s.json --results-dir results",
     "analyze": "python3 scripts/analyze.py results"
   },
