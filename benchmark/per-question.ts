@@ -26,12 +26,25 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { fileURLToPath } from 'url'
+import { fileURLToPath, pathToFileURL } from 'url'
 import { searchEngrams, engramSearchText } from '../src/plur-core/fts.js'
 import { rrfMerge, applyReranker } from '../src/plur-core/hybrid-search.js'
 import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/index.js'
 import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import type { Engram } from '../src/plur-core/schemas/engram.js'
+import { chunkText } from './chunker.js'
+
+/**
+ * How each conversation is sliced into search units. This is the lever that
+ * makes our numbers comparable (or not) to gbrain's:
+ *   - 'turn'    : one unit per conversation message (PLUR's original default).
+ *   - 'chunk'   : one page per session, sliced into 300-word chunks — MATCHES
+ *                 gbrain. Use this for any gbrain comparison.
+ *   - 'session' : one unit per whole session (coarsest; note it truncates at
+ *                 the embedder's context limit, so it is only a clean control
+ *                 for the keyword/BM25 mode, not the vector modes).
+ */
+export type Granularity = 'turn' | 'chunk' | 'session'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -61,6 +74,7 @@ interface LMEvalQuestion {
 
 interface RunOptions {
   mode: 'bm25' | 'hybrid' | 'rerank'
+  granularity: Granularity
   corpusPath: string
   limit?: number
   topK: number
@@ -68,14 +82,21 @@ interface RunOptions {
 }
 
 function parseArgs(argv: string[]): RunOptions {
-  const opts: RunOptions = { mode: 'bm25', topK: 10, corpusPath: DEFAULT_CORPUS }
+  // Default granularity is 'turn' to keep existing runs reproducible.
+  // Pass --granularity chunk for a fair gbrain comparison.
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i] as RunOptions['mode']
+    else if (a === '--granularity' && argv[i + 1]) opts.granularity = argv[++i] as Granularity
     else if (a === '--corpus' && argv[i + 1]) opts.corpusPath = argv[++i]
     else if (a === '--limit' && argv[i + 1]) opts.limit = parseInt(argv[++i], 10)
     else if (a === '--top-k' && argv[i + 1]) opts.topK = parseInt(argv[++i], 10)
     else if (a === '--checkpoint-dir' && argv[i + 1]) opts.checkpointDir = argv[++i]
+  }
+  if (!['turn', 'chunk', 'session'].includes(opts.granularity)) {
+    console.error(`[fatal] --granularity must be turn|chunk|session, got '${opts.granularity}'`)
+    process.exit(1)
   }
   return opts
 }
@@ -118,9 +139,77 @@ function makeEngram(idCounter: number, statement: string, source: string): Engra
   } as unknown as Engram
 }
 
+/**
+ * Turn one question's haystack into search units, at the requested granularity.
+ * Returns the engrams plus, for each engram, which session (1-based) it came
+ * from — that session number is what scoring checks against the answer sessions.
+ *
+ * Exported so it can be unit-tested without the full corpus.
+ */
+export function buildEngrams(
+  q: Pick<LMEvalQuestion, 'question_id' | 'haystack_sessions'>,
+  granularity: Granularity,
+): { engrams: Engram[]; engramSession: number[] } {
+  const engrams: Engram[] = []
+  const engramSession: number[] = []
+  let counter = 0
+
+  for (let si = 0; si < q.haystack_sessions.length; si++) {
+    const sessNum = si + 1
+    const src = `pq:${q.question_id}:s${sessNum}`
+
+    if (granularity === 'turn') {
+      // One engram per message.
+      for (const turn of q.haystack_sessions[si]) {
+        const content = (turn?.content ?? '').trim()
+        if (!content) continue
+        engrams.push(makeEngram(counter++, content, src))
+        engramSession.push(sessNum)
+      }
+      continue
+    }
+
+    // 'chunk' and 'session': first glue the session's messages into one page
+    // (role-tagged), the way gbrain stores one markdown page per session.
+    const page = q.haystack_sessions[si]
+      .map(t => {
+        const content = (t?.content ?? '').trim()
+        if (!content) return ''
+        const role = (t?.role ?? '').trim()
+        return role ? `${role}: ${content}` : content
+      })
+      .filter(Boolean)
+      .join('\n\n')
+    if (!page) continue
+
+    const units = granularity === 'chunk' ? chunkText(page) : [page]
+    for (const u of units) {
+      engrams.push(makeEngram(counter++, u, src))
+      engramSession.push(sessNum)
+    }
+  }
+
+  return { engrams, engramSession }
+}
+
+/** Checkpoint filename for a question, kept separate per granularity so runs
+ *  at different granularities don't overwrite each other. 'turn' keeps the
+ *  original `<id>.json` name for backward compatibility. */
+function checkpointName(questionId: string, granularity: Granularity): string {
+  return granularity === 'turn' ? `${questionId}.json` : `${questionId}.${granularity}.json`
+}
+
+/** True if a checkpoint file belongs to the granularity we're currently running. */
+function checkpointMatches(fname: string, granularity: Granularity): boolean {
+  if (granularity === 'turn') {
+    return fname.endsWith('.json') && !fname.endsWith('.chunk.json') && !fname.endsWith('.session.json')
+  }
+  return fname.endsWith(`.${granularity}.json`)
+}
+
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2))
-  console.log(`[setup] mode=${opts.mode} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
+  console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
   console.log(`[setup] corpus=${opts.corpusPath}`)
   if (!fs.existsSync(opts.corpusPath)) {
     console.error(`[fatal] corpus not found at ${opts.corpusPath}`)
@@ -150,7 +239,7 @@ async function main(): Promise<void> {
 
   if (opts.checkpointDir) {
     fs.mkdirSync(opts.checkpointDir, { recursive: true })
-    const existing = fs.readdirSync(opts.checkpointDir).filter(f => f.endsWith('.json'))
+    const existing = fs.readdirSync(opts.checkpointDir).filter(f => checkpointMatches(f, opts.granularity))
     if (existing.length > 0) {
       console.log(`[resume] loading ${existing.length} existing checkpoints from ${opts.checkpointDir}`)
       for (const fname of existing) {
@@ -177,22 +266,11 @@ async function main(): Promise<void> {
     const q = questions[qi]
 
     if (opts.checkpointDir) {
-      const cp = path.join(opts.checkpointDir, `${q.question_id}.json`)
+      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity))
       if (fs.existsSync(cp)) continue
     }
 
-    const engrams: Engram[] = []
-    const engramSession: number[] = []
-    let counter = 0
-    for (let si = 0; si < q.haystack_sessions.length; si++) {
-      const sessNum = si + 1
-      for (const turn of q.haystack_sessions[si]) {
-        const content = (turn?.content ?? '').trim()
-        if (!content) continue
-        engrams.push(makeEngram(counter++, content, `pq:${q.question_id}:s${sessNum}`))
-        engramSession.push(sessNum)
-      }
-    }
+    const { engrams, engramSession } = buildEngrams(q, opts.granularity)
     if (engrams.length === 0) continue
 
     const canonical = new Set<number>()
@@ -256,7 +334,7 @@ async function main(): Promise<void> {
     overall.total_latency_ms += lat_ms
 
     if (opts.checkpointDir) {
-      const cp = path.join(opts.checkpointDir, `${q.question_id}.json`)
+      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity))
       const cpTmp = cp + '.tmp'
       fs.writeFileSync(
         cpTmp,
@@ -264,6 +342,7 @@ async function main(): Promise<void> {
           question_id: q.question_id,
           category: q.question_type,
           mode: opts.mode,
+          granularity: opts.granularity,
           hit_1, hit_5, hit_10, latency_ms: lat_ms,
         }, null, 0) + '\n',
       )
@@ -283,8 +362,11 @@ async function main(): Promise<void> {
   }
 
   console.log()
-  console.log(`Per-question protocol — mode=${opts.mode}`)
-  console.log(`Scoring: canonical_doc (any top-K engram from a LongMemEval answer_session)`)
+  console.log(`Per-question protocol — mode=${opts.mode} granularity=${opts.granularity}`)
+  console.log(`Scoring: canonical_doc (any top-K unit from a LongMemEval answer_session)`)
+  if (opts.granularity !== 'chunk') {
+    console.log(`NOTE: granularity=${opts.granularity}. For a fair gbrain comparison, use --granularity chunk.`)
+  }
   console.log()
   console.log(
     `  ${'Category'.padEnd(30)} ${'N'.padStart(4)}  ${'R@1'.padStart(7)} ${'R@5'.padStart(7)} ${'R@10'.padStart(7)}  ${'avg ms'.padStart(8)}`,
@@ -318,12 +400,18 @@ async function main(): Promise<void> {
   console.log('References (LongMemEval-S, per-question canonical-doc scoring):')
   console.log('  gbrain published (text-embedding-3-large + hybrid + rerank): R@5 = 97.6%')
   console.log('  gbrain published (BM25-only baseline):                       R@5 = 19.8%')
-  console.log('  PLUR own measurements (2026-06-03, this harness):')
-  console.log('    BM25-only:                                                 R@5 = 93.2%')
-  console.log('    Hybrid (bge-small):                                        R@5 = 96.2%')
+  console.log('  PLUR own measurements (2026-06-03, this harness, TURN granularity):')
+  console.log('    BM25-only (turn):                                          R@5 = 93.2%')
+  console.log('    Hybrid bge-small (turn):                                   R@5 = 96.2%')
+  console.log('  NOTE: gbrain indexes at CHUNK granularity — these turn-granularity')
+  console.log('        numbers are NOT directly comparable. Re-run with --granularity chunk.')
 }
 
-main().catch(err => {
-  console.error('[fatal]', err)
-  process.exit(1)
-})
+// Only run the benchmark when this file is executed directly (not when it is
+// imported, e.g. by the unit tests).
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(err => {
+    console.error('[fatal]', err)
+    process.exit(1)
+  })
+}
