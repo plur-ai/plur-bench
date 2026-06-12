@@ -18,6 +18,16 @@ Runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — 
 
 **Headline**: PLUR's airgapped BM25 lands within **4.4 pp R@5** of gbrain's full hybrid stack. PLUR hybrid with a free 384d local embedder lands within **1.4 pp**. We expect the reranker to close the remaining gap.
 
+> **⚠ Comparability caveat (2026-06-09).** The rows above are measured at **turn
+> granularity** (one search unit per chat message). gbrain measures at **chunk
+> granularity** (one ~300-word slice per session). That difference alone explains
+> why our BM25 reads 93.2% where gbrain's reads 19.8% — finer units make the
+> "a unit from the right session is in the top-5" target much easier to hit, and
+> it inflates **every** tier, not just BM25. **So these numbers are NOT yet
+> apples-to-apples with gbrain.** Re-run with `--granularity chunk` for a fair
+> comparison — see [Granularity](#granularity--the-comparability-lever) below and
+> issues #3 (the fix) / #4 (validating it).
+
 Per-category from the hybrid run reveals where vector retrieval matters:
 
 | Category | BM25 R@5 | Hybrid R@5 | Δ |
@@ -95,8 +105,41 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 |---|---|---|
 | **Corpus** | LongMemEval-S 500 questions from the official HuggingFace release | Same dataset gbrain published on |
 | **Protocol** | per-question: each question gets its own isolated corpus (only its haystack) | This is what gbrain, mem0, Letta all use. **Combined-corpus protocol is dramatically harder and not what the LongMemEval paper specifies.** |
-| **Scoring** | canonical_doc: an engram from `answer_session_ids` must be in top-K | gbrain's R@5 metric. Strict — not "any keyword in any retrieved text". |
+| **Scoring** | canonical_doc: a retrieved unit from `answer_session_ids` must be in top-K | Same hit definition gbrain uses (session-membership). |
+| **Granularity** | what a "unit" is — `--granularity turn\|chunk\|session` | **The lever that makes scores comparable.** gbrain = chunk. Default `turn` is *not* comparable. See below. |
 | **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
+
+---
+
+## Granularity — the comparability lever
+
+How a conversation is sliced into search units decides what the numbers *mean*.
+Controlled with `--granularity`:
+
+| Mode | Search unit | When to use |
+|---|---|---|
+| `turn` (default) | one unit per chat message | PLUR's original runs; keeps prior numbers reproducible |
+| `chunk` | one ~300-word slice per session (50-word overlap) | **gbrain comparison** — matches gbrain's indexing exactly |
+| `session` | one unit per whole session | coarse control; only meaningful for `bm25` (vector modes truncate long sessions at the embedding model's context limit) |
+
+`chunk` mode reproduces gbrain **v0.28.8**'s chunker — 300-word slices, 50-word
+overlap, 6000-character cap (their `src/core/chunkers/recursive.ts`). (gbrain's
+contextual-retrieval feature shipped later, in v0.40.3.0, so the published 97.6%
+is plain chunk-hybrid — no special wrapper to replicate.)
+
+```bash
+pnpm bm25:chunk        # or: pnpm hybrid:chunk / pnpm rerank:chunk
+# equivalently:
+npx tsx benchmark/per-question.ts --mode bm25 --granularity chunk --checkpoint-dir results/bm25-chunk-cp
+```
+
+Checkpoints are namespaced per granularity, so chunk and turn runs can share a
+results directory without overwriting each other.
+
+> **Only `chunk`-granularity numbers should be published against gbrain.** Track:
+> #3 (this granularity fix) and #4 (proving the harness reproduces gbrain's 97.6%
+> by running `openai-3-large` at chunk granularity before trusting the airgapped
+> bge-small number).
 
 ---
 
