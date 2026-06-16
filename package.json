@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "fetch-corpus": "./scripts/fetch-corpus.sh",
+    "verify-corpus": "tsx scripts/verify-corpus.ts --dataset longmemeval-s",
     "test": "tsx --test benchmark/*.test.ts",
     "bm25": "tsx benchmark/per-question.ts --mode bm25 --checkpoint-dir results/bm25-cp",
     "hybrid": "tsx benchmark/per-question.ts --mode hybrid --checkpoint-dir results/hybrid-cp",

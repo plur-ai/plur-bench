@@ -33,6 +33,7 @@ import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/ind
 import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import type { Engram } from '../src/plur-core/schemas/engram.js'
 import { chunkText } from './chunker.js'
+import { sha256OfFile, loadDatasets } from './corpus.js'
 
 /**
  * How each conversation is sliced into search units. This is the lever that
@@ -260,6 +261,36 @@ export function checkpointMatches(fname: string, granularity: Granularity, dedup
   return v !== null && v.granularity === granularity && v.dedupSessions === dedupSessions
 }
 
+/**
+ * Compute and log the corpus sha256 at load time (issue #9), so every run is
+ * traceable to the exact bytes it measured on. If config/datasets.yaml pins a
+ * checksum for a dataset whose file matches this corpus, cross-check it and warn
+ * loudly on mismatch. Never throws — integrity reporting must not break a run.
+ */
+function reportCorpusIntegrity(corpusPath: string): void {
+  try {
+    const sha = sha256OfFile(corpusPath)
+    console.log(`[setup] corpus_sha256=${sha}`)
+    const cfg = loadDatasets()
+    const match = Object.values(cfg.datasets).find(
+      m => path.basename(m.local) === path.basename(corpusPath),
+    )
+    if (!match) return
+    const pin = (match.sha256 ?? '').trim()
+    if (!/^[0-9a-f]{64}$/.test(pin)) {
+      console.log(`[setup] dataset '${match.name}' is UNPINNED in datasets.yaml (record sha256 to lock reproducibility)`)
+    } else if (pin === sha) {
+      console.log(`[setup] corpus verified against pinned sha256 for '${match.name}'`)
+    } else {
+      console.warn(`[warn] corpus sha256 does NOT match the pin for '${match.name}'`)
+      console.warn(`       expected ${pin}`)
+      console.warn(`       actual   ${sha}  — results are NOT comparable to the pinned corpus`)
+    }
+  } catch (err) {
+    console.log(`[setup] corpus integrity check skipped (${(err as Error).message})`)
+  }
+}
+
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2))
   console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
@@ -269,6 +300,7 @@ async function main(): Promise<void> {
     console.error(`        run ./scripts/fetch-corpus.sh to download LongMemEval-S`)
     process.exit(1)
   }
+  reportCorpusIntegrity(opts.corpusPath)
   const lmeval: LMEvalQuestion[] = JSON.parse(fs.readFileSync(opts.corpusPath, 'utf8'))
   console.log(`[setup] ${lmeval.length} questions loaded`)
   const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
