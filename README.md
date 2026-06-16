@@ -425,6 +425,27 @@ The Dockerfile builds with `onnxruntime-node` by default; for GPU set `PLUR_ONNX
 
 ---
 
+## Continuous integration
+
+CI is a **keyless gate** — it never downloads the real corpus and never calls an
+external API (judge logic is covered by the mock; real-judge runs are manual).
+`.github/workflows/ci.yml` runs on every push and PR:
+
+```bash
+pnpm typecheck     # tsc --noEmit
+pnpm test          # unit tests (schema, scoring, judge-mock, report, …)
+pnpm ci-smoke      # run the harness on corpus/fixture-longmemeval.json, then assert:
+                   #   • a schema-valid manifest is produced
+                   #   • fixture R@5 lands in the pinned band [0.8, 1.0]
+                   #   • the rendered report matches test/golden/fixture-comparison.md
+```
+
+A PR that breaks the manifest schema, scoring, or the report generator fails the
+gate. If you intentionally change the registry or report format, regenerate the
+golden with `pnpm ci-smoke:bless` and commit it.
+
+---
+
 ## Next bench-repo improvements (for the colleague)
 
 1. **GPU verification** — confirm `onnxruntime-node-cuda` actually accelerates bge-reranker-v2-m3 on the A100 (the 10-50× claim needs a measurement)

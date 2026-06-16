@@ -374,17 +374,19 @@ async function main(): Promise<void> {
   let embedder: ReturnType<typeof getEmbedder> | null = null
   let embedderName: string | null = null
   if (opts.mode === 'hybrid' || opts.mode === 'rerank') {
-    embedderName = resolveEmbedderName()
-    console.log(`[setup] embedder=${embedderName}`)
-    embedder = getEmbedder(embedderName)
+    const name = resolveEmbedderName()
+    embedderName = name
+    console.log(`[setup] embedder=${name}`)
+    embedder = getEmbedder(name)
   }
   let reranker: ReturnType<typeof getReranker> | null = null
   let rerankerName: string | null = null
   if (opts.mode === 'rerank') {
     const name = resolveRerankerName()
-    rerankerName = name === 'off' ? 'bge-reranker-v2-m3' : name
-    console.log(`[setup] reranker=${rerankerName}`)
-    reranker = getReranker(rerankerName)
+    const resolved = name === 'off' ? 'bge-reranker-v2-m3' : name
+    rerankerName = resolved
+    console.log(`[setup] reranker=${resolved}`)
+    reranker = getReranker(resolved)
   }
 
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
