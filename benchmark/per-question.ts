@@ -358,8 +358,7 @@ async function main(): Promise<void> {
       style: 'per-question',
       granularity: opts.granularity,
       top_k: opts.topK,
-      // session_dedup arrives with #6; default false until that flag lands.
-      session_dedup: (opts as { dedupSessions?: boolean }).dedupSessions ?? false,
+      session_dedup: opts.dedupSessions,
     },
     system: {
       name: 'plur',
