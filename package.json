@@ -21,6 +21,7 @@
     "full-context": "tsx benchmark/per-question.ts --mode full-context --scoring llm_judge --checkpoint-dir results/full-context-cp",
     "no-memory": "tsx benchmark/per-question.ts --mode no-memory --scoring llm_judge --checkpoint-dir results/no-memory-cp",
     "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval_s.json --results-dir results",
+    "report": "tsx benchmark/report.ts",
     "analyze": "python3 scripts/analyze.py results"
   },
   "dependencies": {

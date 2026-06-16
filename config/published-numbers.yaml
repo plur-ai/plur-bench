@@ -1,0 +1,124 @@
+# Registry of third-party published memory-benchmark numbers (#8).
+#
+# The report generator (`pnpm report`) renders these as reference rows alongside
+# our own run manifests, so comparison tables are never hand-typed. A run's
+# methodology.comparability.target points at one of these `id`s; the report flags
+# whether the run's protocol actually matches.
+#
+# Rules:
+#   - `value` is in the unit named by `unit` (percent for R@K / accuracy;
+#     locomo_j for the LOCOMO LLM-judge J-score, a 0-100 scale).
+#   - `metric` ∈ r_at_1 | r_at_5 | r_at_10 | r_at_15 | accuracy | locomo_j.
+#   - Every entry has a `source`. Entries whose number could not be traced to a
+#     primary, stable source are `verified: false` (rendered as "unverified").
+#   - Two metric families are NOT comparable: retrieval R@K vs end-to-end
+#     accuracy. The report never mixes them into one comparable row.
+
+published:
+  - id: gbrain-lme-r5
+    system: gbrain
+    dataset: longmemeval-s
+    metric: r_at_5
+    unit: percent
+    value: 97.6
+    protocol: { granularity: chunk, top_k: 5, embedder: text-embedding-3-large, judge_model: null, notes: "hybrid (RRF + 0.3·cosine) + rerank" }
+    source: https://github.com/garrytan/gbrain
+    date: "2026-06"
+    verified: true
+    caveats: ["best-per-page dedup before top-K", "v0.28.x run; contextual-retrieval shipped later"]
+
+  - id: gbrain-lme-bm25
+    system: gbrain
+    dataset: longmemeval-s
+    metric: r_at_5
+    unit: percent
+    value: 19.8
+    protocol: { granularity: chunk, top_k: 5, embedder: null, judge_model: null, notes: "labelled BM25 but is Postgres FTS (websearch_to_tsquery + ts_rank), conjunctive AND" }
+    source: https://github.com/garrytan/gbrain
+    date: "2026-06"
+    verified: true
+    caveats: ["NOT real BM25 — FTS collapses recall on long questions; do not cite as a BM25 baseline"]
+
+  - id: supermemory-lme-r5
+    system: supermemory
+    dataset: longmemeval
+    metric: r_at_5
+    unit: percent
+    value: 86.0
+    protocol: { granularity: null, top_k: 5, embedder: null, judge_model: null, notes: "retrieval recall; also R@10=91, R@15=95" }
+    source: https://github.com/supermemoryai/memorybench
+    date: "2026"
+    verified: true
+    caveats: ["R@10=91%, R@15=95% reported at deeper K"]
+
+  - id: supermemory-lme-acc
+    system: supermemory
+    dataset: longmemeval
+    metric: accuracy
+    unit: percent
+    value: 85.86
+    protocol: { granularity: null, top_k: null, embedder: null, judge_model: null, notes: "end-to-end accuracy" }
+    source: https://github.com/supermemoryai/memorybench
+    date: "2026"
+    verified: true
+    caveats: []
+
+  - id: zep-lme-acc
+    system: zep
+    dataset: longmemeval-s
+    metric: accuracy
+    unit: percent
+    value: 71.2
+    protocol: { granularity: null, top_k: null, embedder: null, judge_model: gpt-4o, notes: "latency 2.58s vs 28.9s full-context" }
+    source: https://www.getzep.com
+    date: "2025"
+    verified: false
+    caveats: ["primary source URL to confirm", "LOCOMO scores for Zep are publicly disputed (58.4-84 depending on harness)"]
+
+  - id: mem0-paper-locomo
+    system: mem0 (paper)
+    dataset: locomo
+    metric: locomo_j
+    unit: locomo_j
+    value: 66.88
+    protocol: { granularity: null, top_k: 30, embedder: null, judge_model: gpt-4o-mini, notes: "base config; graph config = 68.44; mean of 10 runs" }
+    source: https://arxiv.org/abs/2504.19413
+    date: "2025"
+    verified: true
+    caveats: ["graph variant 68.44", "judge=gpt-4o-mini, top-30 — shifts ~25pp vs gpt-4o/top-200"]
+
+  - id: mem0-2026-lme-acc
+    system: mem0 (2026)
+    dataset: longmemeval
+    metric: accuracy
+    unit: percent
+    value: 94.4
+    protocol: { granularity: null, top_k: 200, embedder: null, judge_model: gpt-4o, notes: "memory-benchmarks repo" }
+    source: https://github.com/mem0ai/mem0
+    date: "2026"
+    verified: false
+    caveats: ["different protocol vs the mem0 paper (top-200 + gpt-4o judge vs top-30 + gpt-4o-mini) — not comparable to mem0-paper-locomo", "exact benchmark page URL to confirm"]
+
+  - id: letta-locomo-acc
+    system: letta (filesystem agent)
+    dataset: locomo
+    metric: accuracy
+    unit: percent
+    value: 74.0
+    protocol: { granularity: null, top_k: null, embedder: null, judge_model: gpt-4o-mini, notes: "filesystem agent" }
+    source: https://www.letta.com
+    date: "2025"
+    verified: false
+    caveats: ["primary source URL to confirm"]
+
+  - id: mastra-lme-acc
+    system: mastra
+    dataset: longmemeval
+    metric: accuracy
+    unit: percent
+    value: 95.0
+    protocol: { granularity: null, top_k: null, embedder: null, judge_model: null, notes: "observational memory; blog-level claim" }
+    source: https://mastra.ai
+    date: "2025"
+    verified: false
+    caveats: ["blog-level, low verifiability — treat as approximate"]
