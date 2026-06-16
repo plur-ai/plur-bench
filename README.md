@@ -155,6 +155,43 @@ comments in `config/datasets.yaml`.
 
 ---
 
+## Methodology metadata & run manifests
+
+A number is only comparable to another if you can see exactly how each was
+produced. The Zep↔mem0 dispute is the cautionary tale: their scores for each
+other diverged by up to 25 pp purely from adapter/judge/protocol differences.
+So every run records its full methodology.
+
+Each run writes **`results/<run-id>/manifest.json`** — the citable artifact —
+containing a versioned methodology block plus the aggregate and per-category
+stats:
+
+```json
+{
+  "schema_version": 1,
+  "dataset":     { "name": "longmemeval_s", "sha256": "…", "source": "hf:xiaowu0162/longmemeval", "n_questions": 500 },
+  "protocol":    { "style": "per-question", "granularity": "chunk", "top_k": 10, "session_dedup": false },
+  "system":      { "name": "plur", "mode": "hybrid", "embedder": "bge-small-en-v1.5", "reranker": null, "vendored_core_ref": null, "adapter_config": {} },
+  "scoring":     { "metric": "canonical_doc_r@k", "judge_model": null, "judge_prompt_sha256": null, "runs": 1 },
+  "environment": { "harness_git_sha": "…", "node": "v22.…", "os": "darwin 25.…", "hardware": "…", "lockfile_sha256": "…" },
+  "comparability": { "target": null, "caveats": [] }
+}
+```
+
+- **Methodology hash.** A short fingerprint over the *protocol-affecting* fields
+  (dataset, protocol, system, scoring metric/judge — **not** environment or run
+  counts, so two machines on the same protocol agree). It is stamped into every
+  per-question checkpoint.
+- **Mixed-protocol guard.** On resume, a checkpoint whose stamped hash differs
+  from the current run is **rejected** — you cannot accidentally pool results
+  measured under different settings into one directory. (Checkpoints written
+  before this stamping warn rather than reject.)
+- The `dataset.sha256` is the corpus pin from [Corpus integrity](#corpus-integrity--reproducibility);
+  `comparability.target` will reference the published-numbers registry once #8
+  lands.
+
+---
+
 ## Granularity — the comparability lever
 
 How a conversation is sliced into search units decides what the numbers *mean*.
