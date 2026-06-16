@@ -26,7 +26,8 @@ and unit, PLUR reproduces **97.0% R@5** vs their 97.4–97.6% — within 1 pp.
 > These are **Recall@K** (retrieval) figures: the fraction of questions whose
 > ground-truth evidence lands in the top-K. That is *not* the same axis as the
 > end-to-end answer-accuracy numbers other systems headline (mem0/Mastra ~94–95%);
-> the two are not directly comparable. An LLM-judge accuracy tier is tracked in #10.
+> the two are not directly comparable. An LLM-judge accuracy tier is available
+> via `--scoring llm_judge` — see [Scoring modes](#scoring-modes--retrieval-vs-end-to-end-accuracy).
 
 > **Why chunk granularity.** Earlier turn-granularity numbers (BM25 93.2%, hybrid
 > 96.2%) are *not* comparable to gbrain — finer units make "a unit from the right
@@ -200,6 +201,45 @@ stats:
 
 ---
 
+## Scoring modes — retrieval vs end-to-end accuracy
+
+`--scoring` selects what a "correct" answer means:
+
+| Mode | Measures | Cost | When |
+|---|---|---|---|
+| `canonical_doc` (default) | Recall@K — did a unit from an answer session land in top-K | free, offline | retrieval quality; gbrain comparison |
+| `llm_judge` | end-to-end answer accuracy — a judge model rules the generated answer correct/incorrect | paid API (or mock) | comparison vs mem0/Zep/Letta/Mastra headline numbers |
+
+The two are **different axes** and not interchangeable — `canonical_doc` is
+retrieval recall; `llm_judge` is answer accuracy.
+
+**llm_judge pipeline:** the top-K retrieved units are formatted into a context
+block → an answer model generates a prediction → a judge model rules it
+correct/incorrect against the gold answer, repeated `--runs N` times for
+accuracy ± SD (binary correct/incorrect, mean over questions; matches mem0's
+paper protocol).
+
+```bash
+# offline, no API key — deterministic mock judge (CI / smoke):
+PLUR_JUDGE=mock pnpm bm25 --scoring llm_judge --runs 3
+
+# real judge (default gpt-4o) + answer model (default gpt-4o-mini):
+OPENAI_API_KEY=sk-… pnpm hybrid --scoring llm_judge --runs 10
+```
+
+- **Pluggable judges** (`src/plur-core/judges/`, mirrors embedders/rerankers):
+  `PLUR_JUDGE=openai|anthropic|mock`, `PLUR_JUDGE_MODEL`, `PLUR_ANSWER_MODEL`.
+  Anthropic is a stub; swapping providers is config-only.
+- **Versioned judge prompt** — `config/prompts/judge-binary-v1.txt`; its sha256
+  is recorded in `methodology.scoring.judge_prompt_sha256`.
+- **API-key gated** — `--scoring llm_judge` with the OpenAI judge exits cleanly
+  if `OPENAI_API_KEY` is unset; tests and CI never require a key (mock judge).
+- **Resumable** — per-question judge verdicts are checkpointed; raising `--runs`
+  re-judges, a smaller dir is transparently upgraded. The manifest carries
+  `accuracy` (mean ± SD, per-run) and `cost` (tokens in/out).
+
+---
+
 ## Granularity — the comparability lever
 
 How a conversation is sliced into search units decides what the numbers *mean*.
@@ -291,7 +331,7 @@ plur-bench/
 │   └── .gitkeep
 ├── results/                 # checkpoints + summaries (gitignored)
 │   └── .gitkeep
-└── .env.example             # OPENAI_API_KEY, ANTHROPIC_API_KEY (for llm-judge mode later)
+└── .env.example             # OPENAI_API_KEY (openai-3-large + llm_judge), etc.
 ```
 
 ---
@@ -332,7 +372,7 @@ The Dockerfile builds with `onnxruntime-node` by default; for GPU set `PLUR_ONNX
 ## Next bench-repo improvements (for the colleague)
 
 1. **GPU verification** — confirm `onnxruntime-node-cuda` actually accelerates bge-reranker-v2-m3 on the A100 (the 10-50× claim needs a measurement)
-2. **LLM-as-judge scoring mode** — `--scoring llm_judge` would re-score the existing canonical_doc results by asking Claude/GPT whether an agent could answer from the retrieved docs. That matches plur.ai/benchmark.html's 86.7% methodology and would close the comparison.
+2. **LLM-as-judge scoring mode** — ✅ shipped: `--scoring llm_judge` (see [Scoring modes](#scoring-modes--retrieval-vs-end-to-end-accuracy)). Remaining: run it with a real judge on the full corpus and record the accuracy figure.
 3. **OpenAI-3-large run** — `PLUR_EMBEDDER=openai-3-large` with the Matryoshka 1536d truncation we discussed. Expected R@5 ≈ 97-98% (matching or beating gbrain's headline).
 4. **`plur sync --reembed` integration** — currently we re-embed per question; on the A100 this is fine but could be cached across the corpus if memory allows.
 
