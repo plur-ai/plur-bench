@@ -87,6 +87,18 @@ published:
     verified: true
     caveats: ["graph variant 68.44", "judge=gpt-4o-mini, top-30 — shifts ~25pp vs gpt-4o/top-200"]
 
+  - id: zep-locomo-disputed
+    system: zep (LOCOMO, disputed)
+    dataset: locomo
+    metric: locomo_j
+    unit: locomo_j
+    value: 75.1
+    protocol: { granularity: null, top_k: null, embedder: null, judge_model: gpt-4o-mini, notes: "Zep's own reported LOCOMO J; mem0's run of Zep scored it far lower" }
+    source: https://arxiv.org/abs/2504.19413
+    date: "2025"
+    verified: false
+    caveats: ["DISPUTED: Zep's LOCOMO J ranges 58.4 / 66.0 / 75.1 / 84 depending on who runs it", "root causes were adapter errors — speaker/role mapping, timestamps in text vs created_at, sequential vs parallel search", "do not cite a single Zep LOCOMO number without naming the harness"]
+
   - id: mem0-2026-lme-acc
     system: mem0 (2026)
     dataset: longmemeval

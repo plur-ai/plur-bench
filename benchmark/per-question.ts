@@ -52,6 +52,7 @@ import {
   type AnswerGenerator,
 } from '../src/plur-core/judges/index.js'
 import { loadJudgePrompt, renderJudgePrompt, judgeQuestion, aggregateRuns } from './judge-scoring.js'
+import { parseLocomo } from './locomo.js'
 
 /**
  * How each conversation is sliced into search units. This is the lever that
@@ -81,7 +82,7 @@ process.on('exit', () => {
   try { fs.rmSync(CACHE_ROOT, { recursive: true, force: true }) } catch { /* ignore */ }
 })
 
-interface LMEvalQuestion {
+export interface LMEvalQuestion {
   question_id: string
   question_type: string
   question: string
@@ -118,14 +119,41 @@ interface RunOptions {
   scoring: 'canonical_doc' | 'llm_judge'
   // Number of gen+judge passes for llm_judge accuracy ± SD (paper-parity 10).
   runs: number
+  // Corpus file format / parser. 'locomo' converts LOCOMO → per-question. #12
+  format: 'longmemeval' | 'locomo'
+  // Protocol preset bundling comparability-critical choices. #12
+  preset?: 'mem0-paper'
+  // Judge/answer model pins from a preset (env still wins). #12
+  judgeModel?: string
+  answerModel?: string
+  // Published-numbers registry id this run is comparable to. #12
+  comparabilityTarget: string | null
+  // Drop LOCOMO category-5 (adversarial) QAs — mem0's protocol. #12
+  excludeAdversarial: boolean
+}
+
+/** mem0-paper preset (arXiv:2504.19413): pins the comparability-critical choices.
+ *  Applied only to options the caller did not set explicitly. */
+function applyPreset(opts: RunOptions, seen: Set<string>): void {
+  if (opts.preset !== 'mem0-paper') return
+  if (!seen.has('--scoring')) opts.scoring = 'llm_judge'
+  if (!seen.has('--runs')) opts.runs = 10
+  if (!seen.has('--top-k')) opts.topK = 30
+  opts.judgeModel = opts.judgeModel ?? 'gpt-4o-mini'
+  opts.answerModel = opts.answerModel ?? 'gpt-4o-mini'
+  opts.comparabilityTarget = opts.comparabilityTarget ?? 'mem0-paper-locomo'
+  // category-5 exclusion is on by default; the preset makes the intent explicit.
+  opts.excludeAdversarial = true
 }
 
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3 }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true }
+  const seen = new Set<string>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
+    seen.add(a)
     if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i] as RunOptions['mode']
     else if (a === '--granularity' && argv[i + 1]) opts.granularity = argv[++i] as Granularity
     else if (a === '--corpus' && argv[i + 1]) opts.corpusPath = argv[++i]
@@ -135,7 +163,19 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--dedup-sessions') opts.dedupSessions = true
     else if (a === '--scoring' && argv[i + 1]) opts.scoring = argv[++i] as RunOptions['scoring']
     else if (a === '--runs' && argv[i + 1]) opts.runs = parseInt(argv[++i], 10)
+    else if (a === '--format' && argv[i + 1]) opts.format = argv[++i] as RunOptions['format']
+    else if (a === '--preset' && argv[i + 1]) opts.preset = argv[++i] as RunOptions['preset']
+    else if (a === '--include-adversarial') opts.excludeAdversarial = false
   }
+  if (opts.preset && opts.preset !== 'mem0-paper') {
+    console.error(`[fatal] --preset must be mem0-paper, got '${opts.preset}'`)
+    process.exit(1)
+  }
+  if (!['longmemeval', 'locomo'].includes(opts.format)) {
+    console.error(`[fatal] --format must be longmemeval|locomo, got '${opts.format}'`)
+    process.exit(1)
+  }
+  applyPreset(opts, seen)
   if (!MODES.includes(opts.mode)) {
     console.error(`[fatal] --mode must be one of ${MODES.join('|')}, got '${opts.mode}'`)
     process.exit(1)
@@ -359,16 +399,33 @@ export function toCategoryStat(category: string, s: Stats, hasRetrieval: boolean
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2))
-  console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
-  console.log(`[setup] corpus=${opts.corpusPath}`)
-  if (!fs.existsSync(opts.corpusPath)) {
-    console.error(`[fatal] corpus not found at ${opts.corpusPath}`)
-    console.error(`        run ./scripts/fetch-corpus.sh to download LongMemEval-S`)
+
+  // Resolve --corpus: a datasets.yaml id (e.g. "locomo") → its local path +
+  // format; otherwise treat the value as a path (format from --format). #12
+  let corpusPath = opts.corpusPath
+  let format = opts.format
+  try {
+    const byId = loadDatasets().datasets[opts.corpusPath]
+    if (byId) {
+      corpusPath = path.join(__dirname, '..', byId.local)
+      format = byId.format ?? 'longmemeval'
+    }
+  } catch { /* registry unreadable — fall back to the raw path */ }
+
+  console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} top_k=${opts.topK} scoring=${opts.scoring} format=${format}${opts.preset ? ` preset=${opts.preset}` : ''} limit=${opts.limit ?? 'all'}`)
+  console.log(`[setup] corpus=${corpusPath}`)
+  if (!fs.existsSync(corpusPath)) {
+    console.error(`[fatal] corpus not found at ${corpusPath}`)
+    console.error(format === 'locomo'
+      ? `        LOCOMO is CC BY-NC and not vendored — fetch locomo10.json and place it there (see config/datasets.yaml).`
+      : `        run ./scripts/fetch-corpus.sh to download LongMemEval-S`)
     process.exit(1)
   }
-  const { sha256: corpusSha, dataset: datasetMeta } = reportCorpusIntegrity(opts.corpusPath)
-  const lmeval: LMEvalQuestion[] = JSON.parse(fs.readFileSync(opts.corpusPath, 'utf8'))
-  console.log(`[setup] ${lmeval.length} questions loaded`)
+  const { sha256: corpusSha, dataset: datasetMeta } = reportCorpusIntegrity(corpusPath)
+  const lmeval: LMEvalQuestion[] = format === 'locomo'
+    ? parseLocomo(fs.readFileSync(corpusPath, 'utf8'), { excludeAdversarial: opts.excludeAdversarial })
+    : JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
+  console.log(`[setup] ${lmeval.length} questions loaded${format === 'locomo' ? ` (LOCOMO${opts.excludeAdversarial ? ', adversarial excluded' : ''})` : ''}`)
   const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
 
   let embedder: ReturnType<typeof getEmbedder> | null = null
@@ -405,8 +462,11 @@ async function main(): Promise<void> {
     }
     const prompt = loadJudgePrompt()
     judgePromptSha = prompt.sha256
-    judgeModel = judgeName === 'mock' ? 'mock-judge' : resolveJudgeModel()
-    answerModel = judgeName === 'mock' ? 'mock-answer' : resolveAnswerModel()
+    // Precedence: explicit env > preset pin (opts.*Model) > provider default.
+    const envJudge = process.env.PLUR_JUDGE_MODEL?.trim()
+    const envAnswer = process.env.PLUR_ANSWER_MODEL?.trim()
+    judgeModel = judgeName === 'mock' ? 'mock-judge' : (envJudge || opts.judgeModel || resolveJudgeModel())
+    answerModel = judgeName === 'mock' ? 'mock-answer' : (envAnswer || opts.answerModel || resolveAnswerModel())
     judge = getJudge(judgeName, (q, g, p) => renderJudgePrompt(prompt.template, q, g, p), judgeModel)
     answerGen = getAnswerGenerator(judgeName, answerModel)
     console.log(`[setup] scoring=llm_judge judge=${judgeName} judge_model=${judgeModel} answer_model=${answerModel} runs=${opts.runs} prompt_sha=${judgePromptSha.slice(0, 12)}`)
@@ -417,7 +477,7 @@ async function main(): Promise<void> {
   // detected on resume; the full block is written to the run manifest.
   const methodology = buildMethodology({
     dataset: {
-      name: datasetMeta?.name ?? path.basename(opts.corpusPath),
+      name: datasetMeta?.name ?? path.basename(corpusPath),
       sha256: corpusSha,
       source: datasetMeta?.source ?? 'local',
       n_questions: datasetMeta?.n_questions ?? lmeval.length,
@@ -435,8 +495,13 @@ async function main(): Promise<void> {
       embedder: embedderName,
       reranker: rerankerName,
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
-      adapter_config: {},
+      // LOCOMO adapter records the speaker/role + dia-id mapping — the exact
+      // point where mem0's run of Zep was disputed (#12).
+      adapter_config: format === 'locomo'
+        ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
+        : {},
     },
+    comparability: { target: opts.comparabilityTarget, caveats: [] },
     scoring: opts.scoring === 'llm_judge'
       ? { metric: 'llm_judge_accuracy', judge_model: judgeModel, answer_model: answerModel, judge_prompt_sha256: judgePromptSha, runs: opts.runs }
       : { metric: 'canonical_doc_r@k', judge_model: null, answer_model: null, judge_prompt_sha256: null, runs: 1 },

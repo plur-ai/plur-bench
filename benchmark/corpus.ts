@@ -30,6 +30,8 @@ export interface DatasetMeta {
   file: string
   /** Path where the harness reads the corpus (repo-relative). */
   local: string
+  /** Corpus file format / parser to use. Default 'longmemeval'. #12 */
+  format?: 'longmemeval' | 'locomo'
   /** Pinned expected sha256 (64 hex chars), or null/'' when not yet pinned. */
   sha256: string | null
   /** License / citation note. */
