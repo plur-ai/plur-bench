@@ -32,7 +32,7 @@ import { resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
 import type { DatasetMeta } from './corpus.js'
 import { buildEngrams, type Granularity } from './engrams.js'
-import { PlurAdapter, adapterConfigHash, type AdapterSession } from './adapters/index.js'
+import { PlurAdapter, getExternalAdapter, adapterConfigHash, type AdapterSession, type MemorySystem } from './adapters/index.js'
 import {
   buildMethodology,
   methodologyHash,
@@ -112,6 +112,10 @@ interface RunOptions {
   comparabilityTarget: string | null
   // Drop LOCOMO category-5 (adversarial) QAs — mem0's protocol. #12
   excludeAdversarial: boolean
+  // Memory system to run retrieval through. 'plur' (default) uses the vendored
+  // core + --mode; any other name builds an external adapter (#16/#17) that does
+  // its own retrieval (--mode is then nominal). Control modes ignore --adapter.
+  adapter: string
 }
 
 /** mem0-paper preset (arXiv:2504.19413): pins the comparability-critical choices.
@@ -131,7 +135,7 @@ function applyPreset(opts: RunOptions, seen: Set<string>): void {
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true, adapter: 'plur' }
   const seen = new Set<string>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -148,6 +152,7 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--format' && argv[i + 1]) opts.format = argv[++i] as RunOptions['format']
     else if (a === '--preset' && argv[i + 1]) opts.preset = argv[++i] as RunOptions['preset']
     else if (a === '--include-adversarial') opts.excludeAdversarial = false
+    else if (a === '--adapter' && argv[i + 1]) opts.adapter = argv[++i]
   }
   if (opts.preset && opts.preset !== 'mem0-paper') {
     console.error(`[fatal] --preset must be mem0-paper, got '${opts.preset}'`)
@@ -342,15 +347,21 @@ async function main(): Promise<void> {
     console.log(`[setup] reranker=${rerankerName}`)
   }
 
-  // Retrieval runs through the MemorySystem adapter layer (#15). The PLUR
-  // adapter wraps the vendored core; built once, reused per question via
-  // ingest(). Control modes do no retrieval, so no adapter.
-  const plurAdapter = isControlMode(opts.mode)
+  // Retrieval runs through the MemorySystem adapter layer (#15). 'plur' wraps the
+  // vendored core (+ --mode); any other --adapter is an external system (#16/#17)
+  // that does its own retrieval. Built once, reused per question via ingest().
+  // Control modes do no retrieval, so no adapter.
+  const adapter: MemorySystem | null = isControlMode(opts.mode)
     ? null
-    : new PlurAdapter(
-        { mode: opts.mode as 'bm25' | 'hybrid' | 'rerank', granularity: opts.granularity, embedderName, rerankerName },
-        process.env.PLUR_VENDORED_CORE_REF?.trim() || 'vendored-core',
-      )
+    : opts.adapter === 'plur'
+      ? new PlurAdapter(
+          { mode: opts.mode as 'bm25' | 'hybrid' | 'rerank', granularity: opts.granularity, embedderName, rerankerName },
+          process.env.PLUR_VENDORED_CORE_REF?.trim() || 'vendored-core',
+        )
+      : getExternalAdapter(opts.adapter)
+  if (adapter && opts.adapter !== 'plur') {
+    console.log(`[setup] adapter=${adapter.name} version=${adapter.version} local=${adapter.capabilities.local}`)
+  }
 
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
   // unless the offline mock judge is selected.
@@ -395,17 +406,18 @@ async function main(): Promise<void> {
       session_dedup: opts.dedupSessions,
     },
     system: {
-      // Control baselines render as reference rows in comparison tables (#11).
-      name: isControlMode(opts.mode) ? `control:${opts.mode}` : 'plur',
+      // Control baselines render as reference rows in comparison tables (#11);
+      // external adapters carry their own name (#16/#17).
+      name: isControlMode(opts.mode) ? `control:${opts.mode}` : opts.adapter,
       mode: opts.mode,
       embedder: embedderName,
       reranker: rerankerName,
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
-      // adapter_config ties the run to the committed adapter config file by
-      // its content hash (#15); LOCOMO adds the speaker/role + dia-id mapping —
-      // the exact point where mem0's run of Zep was disputed (#12).
+      // adapter_config ties the run to the committed adapter config file by its
+      // content hash (#15); LOCOMO adds the speaker/role + dia-id mapping — the
+      // exact point where mem0's run of Zep was disputed (#12).
       adapter_config: {
-        ...(plurAdapter ? { adapter: 'plur', config_sha256: adapterConfigHash('plur') } : {}),
+        ...(adapter ? { adapter: opts.adapter, config_sha256: adapterConfigHash(opts.adapter) } : {}),
         ...(format === 'locomo'
           ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
           : {}),
@@ -530,8 +542,9 @@ async function main(): Promise<void> {
         turns: turns.map(t => ({ role: t.role ?? '', content: t.content ?? '' })),
       }))
       const t0 = process.hrtime.bigint()
-      await plurAdapter!.ingest(sessionsInput)
-      const { hits } = await plurAdapter!.search(q.question, opts.topK)
+      await adapter!.reset()
+      await adapter!.ingest(sessionsInput)
+      const { hits } = await adapter!.search(q.question, opts.topK)
       lat_ms = Number(process.hrtime.bigint() - t0) / 1e6
 
       const rankedSessions = hits.map(h => h.session)
@@ -689,11 +702,14 @@ async function main(): Promise<void> {
     },
     accuracy,
     cost,
+    // Hosted adapters (need an API key to reproduce) set local=false. #16/#17
+    locally_reproducible: adapter ? adapter.capabilities.local : true,
   })
   const manifestDir = path.join('results', runId)
   fs.mkdirSync(manifestDir, { recursive: true })
   const manifestPath = path.join(manifestDir, 'manifest.json')
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+  await adapter?.close?.()
   console.log()
   console.log(`Manifest: ${manifestPath}`)
 }

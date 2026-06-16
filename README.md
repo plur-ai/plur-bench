@@ -378,6 +378,45 @@ Zep↔mem0 dispute). Each `search` hit carries its `session`, so the existing
   default; they activate only with an env key and are flagged
   `locally_reproducible: false`.
 
+Select a system with `--adapter` (default `plur`):
+
+```bash
+pnpm bm25:chunk                              # PLUR (default adapter)
+pnpm bm25:chunk --adapter mem0               # mem0 OSS, in-harness
+```
+
+### mem0 OSS adapter (#16)
+
+Runs the **local `mem0.Memory`** (Apache 2.0) in a Python subprocess —
+deliberately **not** the hosted `MemoryClient`. mem0's own eval scripts call the
+hosted platform, and local reproductions of those numbers have failed
+(mem0ai/mem0#2800, #3944); the adapter only ever constructs the local `Memory`
+so our number is reproducible.
+
+```bash
+pip install mem0ai                           # in the Python env the harness spawns
+OPENAI_API_KEY=…                             # mem0 distils memories via an LLM
+pnpm bm25:chunk --adapter mem0 --scoring llm_judge
+pnpm bm25 --corpus locomo --preset mem0-paper --adapter mem0 --scoring llm_judge
+```
+
+Config: `benchmark/adapters/mem0/config.yaml` (pinned LLM/embedder per mem0's
+documented local setup, role + timestamp handling, `locally_reproducible: true`);
+its hash is recorded in the manifest. Absent `mem0ai`/`python3`, the run fails
+with the subprocess's stderr surfaced — the same posture as a missing API key.
+Swap the LLM/embedder providers to `ollama` in the config for a fully offline run.
+
+**Comparison framing (PLUR-OSS vs mem0's published platform numbers).** When the
+run lands, the report will show our same-harness mem0-OSS scores beside mem0's
+published figures (LongMemEval 94.4 accuracy, LOCOMO J 66.9–68.4). Expect a gap,
+and attribute it explicitly to the enumerated protocol differences rather than
+"mem0 is worse": (1) **local OSS `Memory` vs hosted platform** — different
+distillation/retrieval stack; (2) **judge model + retrieval depth** — mem0's
+LongMemEval 94.4 used a gpt-4o judge at top-200, the paper's LOCOMO used
+gpt-4o-mini at top-30 (the two alone shift ~25 pp); (3) **our fixed answer model**
+vs mem0's. The point of Lane B is that *our* row is reproducible and its protocol
+is fully declared in the manifest — the published numbers are not.
+
 ---
 
 ## Granularity — the comparability lever
