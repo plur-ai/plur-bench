@@ -91,8 +91,15 @@ interface LMEvalQuestion {
   answer_session_ids: string[]
 }
 
+type RetrievalMode = 'bm25' | 'hybrid' | 'rerank'
+type ControlMode = 'full-context' | 'no-memory'
+type Mode = RetrievalMode | ControlMode
+const MODES: Mode[] = ['bm25', 'hybrid', 'rerank', 'full-context', 'no-memory']
+/** True for the no-retrieval control baselines (full-context / no-memory). #11 */
+export const isControlMode = (m: string): m is ControlMode => m === 'full-context' || m === 'no-memory'
+
 interface RunOptions {
-  mode: 'bm25' | 'hybrid' | 'rerank'
+  mode: Mode
   granularity: Granularity
   corpusPath: string
   limit?: number
@@ -129,12 +136,20 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--scoring' && argv[i + 1]) opts.scoring = argv[++i] as RunOptions['scoring']
     else if (a === '--runs' && argv[i + 1]) opts.runs = parseInt(argv[++i], 10)
   }
+  if (!MODES.includes(opts.mode)) {
+    console.error(`[fatal] --mode must be one of ${MODES.join('|')}, got '${opts.mode}'`)
+    process.exit(1)
+  }
   if (!['turn', 'chunk', 'session'].includes(opts.granularity)) {
     console.error(`[fatal] --granularity must be turn|chunk|session, got '${opts.granularity}'`)
     process.exit(1)
   }
   if (!['canonical_doc', 'llm_judge'].includes(opts.scoring)) {
     console.error(`[fatal] --scoring must be canonical_doc|llm_judge, got '${opts.scoring}'`)
+    process.exit(1)
+  }
+  if (isControlMode(opts.mode) && opts.scoring !== 'llm_judge') {
+    console.error(`[fatal] --mode ${opts.mode} is a control baseline and only works with --scoring llm_judge.`)
     process.exit(1)
   }
   if (!Number.isInteger(opts.runs) || opts.runs < 1) {
@@ -144,7 +159,7 @@ function parseArgs(argv: string[]): RunOptions {
   return opts
 }
 
-interface Stats {
+export interface Stats {
   n: number
   hit1: number
   hit5: number
@@ -328,14 +343,16 @@ function reportCorpusIntegrity(corpusPath: string): { sha256: string; dataset: D
   return { sha256: sha, dataset }
 }
 
-/** One category's aggregate stats as a manifest CategoryStat (rates in [0,1]). */
-function toCategoryStat(category: string, s: Stats): CategoryStat {
+/** One category's aggregate stats as a manifest CategoryStat (rates in [0,1]).
+ *  When hasRetrieval is false (control modes) R@K is null — not applicable.
+ *  Exported for unit testing. */
+export function toCategoryStat(category: string, s: Stats, hasRetrieval: boolean): CategoryStat {
   return {
     category,
     n: s.n,
-    r_at_1: s.n ? s.hit1 / s.n : 0,
-    r_at_5: s.n ? s.hit5 / s.n : 0,
-    r_at_10: s.n ? s.hit10 / s.n : 0,
+    r_at_1: hasRetrieval ? (s.n ? s.hit1 / s.n : 0) : null,
+    r_at_5: hasRetrieval ? (s.n ? s.hit5 / s.n : 0) : null,
+    r_at_10: hasRetrieval ? (s.n ? s.hit10 / s.n : 0) : null,
     avg_latency_ms: s.n ? s.total_latency_ms / s.n : 0,
   }
 }
@@ -410,7 +427,8 @@ async function main(): Promise<void> {
       session_dedup: opts.dedupSessions,
     },
     system: {
-      name: 'plur',
+      // Control baselines render as reference rows in comparison tables (#11).
+      name: isControlMode(opts.mode) ? `control:${opts.mode}` : 'plur',
       mode: opts.mode,
       embedder: embedderName,
       reranker: rerankerName,
@@ -503,59 +521,72 @@ async function main(): Promise<void> {
       }
     }
 
-    const { engrams, engramSession } = buildEngrams(q, opts.granularity)
-    if (engrams.length === 0) continue
+    // Build the context the answer model sees, and (retrieval modes only) score
+    // Recall@K. Control modes do no retrieval:
+    //   full-context → the whole haystack; no-memory → nothing (question only).
+    let contextUnits: string[]
+    let hit_1 = false, hit_5 = false, hit_10 = false
+    let lat_ms = 0
 
-    const canonical = new Set<number>()
-    for (let i = 0; i < q.haystack_session_ids.length; i++) {
-      if (q.answer_session_ids.includes(q.haystack_session_ids[i])) {
-        canonical.add(i + 1)
-      }
-    }
-    if (canonical.size === 0) continue
+    if (isControlMode(opts.mode)) {
+      contextUnits = opts.mode === 'full-context'
+        ? buildEngrams(q, 'session').engrams.map(e => (e.statement ?? '').trim()).filter(Boolean)
+        : []
+    } else {
+      const { engrams, engramSession } = buildEngrams(q, opts.granularity)
+      if (engrams.length === 0) continue
 
-    const t0 = process.hrtime.bigint()
-    let results: Engram[] = []
-    if (opts.mode === 'bm25') {
-      results = searchEngrams(engrams, q.question, opts.topK)
-    } else if (opts.mode === 'hybrid' || opts.mode === 'rerank') {
-      const fetchN = opts.mode === 'rerank' ? Math.max(opts.topK, 50) : opts.topK
-      const bm25 = searchEngrams(engrams, q.question, Math.min(engrams.length, fetchN * 3))
-      const adapter = embedder!
-      const texts = engrams.map(engramSearchText)
-      const [queryVec, engramVecs] = await Promise.all([
-        adapter.embed(q.question),
-        adapter.embedBatch(texts),
-      ])
-      const vecScores: Array<{ engram: Engram; score: number }> = []
-      for (let i = 0; i < engrams.length; i++) {
-        vecScores.push({ engram: engrams[i], score: cosineSim(queryVec, engramVecs[i]) })
+      const canonical = new Set<number>()
+      for (let i = 0; i < q.haystack_session_ids.length; i++) {
+        if (q.answer_session_ids.includes(q.haystack_session_ids[i])) {
+          canonical.add(i + 1)
+        }
       }
-      vecScores.sort((a, b) => b.score - a.score)
-      const vecTop = vecScores.slice(0, Math.min(engrams.length, fetchN * 2)).map(s => s.engram)
-      const merged = rrfMerge([bm25, vecTop])
-      if (opts.mode === 'rerank') {
-        const reranked = await applyReranker(merged, q.question, { reranker: reranker! })
-        results = reranked.engrams.slice(0, opts.topK)
+      if (canonical.size === 0) continue
+
+      const t0 = process.hrtime.bigint()
+      let results: Engram[] = []
+      if (opts.mode === 'bm25') {
+        results = searchEngrams(engrams, q.question, opts.topK)
       } else {
-        results = merged.slice(0, opts.topK)
+        const fetchN = opts.mode === 'rerank' ? Math.max(opts.topK, 50) : opts.topK
+        const bm25 = searchEngrams(engrams, q.question, Math.min(engrams.length, fetchN * 3))
+        const adapter = embedder!
+        const texts = engrams.map(engramSearchText)
+        const [queryVec, engramVecs] = await Promise.all([
+          adapter.embed(q.question),
+          adapter.embedBatch(texts),
+        ])
+        const vecScores: Array<{ engram: Engram; score: number }> = []
+        for (let i = 0; i < engrams.length; i++) {
+          vecScores.push({ engram: engrams[i], score: cosineSim(queryVec, engramVecs[i]) })
+        }
+        vecScores.sort((a, b) => b.score - a.score)
+        const vecTop = vecScores.slice(0, Math.min(engrams.length, fetchN * 2)).map(s => s.engram)
+        const merged = rrfMerge([bm25, vecTop])
+        if (opts.mode === 'rerank') {
+          const reranked = await applyReranker(merged, q.question, { reranker: reranker! })
+          results = reranked.engrams.slice(0, opts.topK)
+        } else {
+          results = merged.slice(0, opts.topK)
+        }
       }
-    }
-    const t1 = process.hrtime.bigint()
-    const lat_ms = Number(t1 - t0) / 1e6
+      lat_ms = Number(process.hrtime.bigint() - t0) / 1e6
 
-    const idToSession = new Map<string, number>()
-    for (let i = 0; i < engrams.length; i++) {
-      idToSession.set(engrams[i].id, engramSession[i])
+      const idToSession = new Map<string, number>()
+      for (let i = 0; i < engrams.length; i++) {
+        idToSession.set(engrams[i].id, engramSession[i])
+      }
+      const rankedSessions = results.map(r => idToSession.get(r.id) ?? -1)
+      // With --dedup-sessions, score over distinct sessions (gbrain best-per-page).
+      const sessions = opts.dedupSessions ? dedupeSessions(rankedSessions) : rankedSessions
+      hit_1 = sessions.length > 0 && canonical.has(sessions[0])
+      hit_5 = sessions.slice(0, 5).some(s => canonical.has(s))
+      hit_10 = sessions.slice(0, 10).some(s => canonical.has(s))
+      contextUnits = results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
     }
-    const rankedSessions = results.map(r => idToSession.get(r.id) ?? -1)
-    // With --dedup-sessions, score over distinct sessions (gbrain best-per-page):
-    // the top-K then covers K distinct sessions rather than possibly-repeated chunks.
-    const sessions = opts.dedupSessions ? dedupeSessions(rankedSessions) : rankedSessions
-    const hit_1 = sessions.length > 0 && canonical.has(sessions[0])
-    const hit_5 = sessions.slice(0, 5).some(s => canonical.has(s))
-    const hit_10 = sessions.slice(0, 10).some(s => canonical.has(s))
 
+    // R@K accumulators (controls contribute 0 hits; rendered as null, not 0%).
     const stats = cats.get(q.question_type) ?? emptyStats()
     stats.n++
     stats.hit1 += hit_1 ? 1 : 0
@@ -569,12 +600,10 @@ async function main(): Promise<void> {
     overall.hit10 += hit_10 ? 1 : 0
     overall.total_latency_ms += lat_ms
 
-    // llm_judge: generate an answer from the top-K context and judge it, `runs`
-    // times, for accuracy ± SD (#10). Verdicts are checkpointed so the run is
-    // resumable and re-judgeable.
+    // llm_judge: generate an answer from the context and judge it, `runs` times,
+    // for accuracy ± SD (#10). Verdicts are checkpointed (resumable/re-judgeable).
     let judgeFields: Record<string, unknown> = {}
     if (opts.scoring === 'llm_judge') {
-      const contextUnits = results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
       const gold = String(q.answer)
       const judgeCorrect: boolean[] = []
       let qTokIn = 0
@@ -614,13 +643,10 @@ async function main(): Promise<void> {
 
     if ((qi + 1) % 25 === 0 || qi + 1 === questions.length) {
       const wallSec = (Date.now() - startWall) / 1000
-      console.log(
-        `[run] ${qi + 1}/${questions.length} ` +
-          `R@5=${(overall.hit5 / overall.n * 100).toFixed(1)}% ` +
-          `R@1=${(overall.hit1 / overall.n * 100).toFixed(1)}% ` +
-          `lat_avg=${(overall.total_latency_ms / overall.n).toFixed(0)}ms ` +
-          `wall=${wallSec.toFixed(0)}s`,
-      )
+      const progress = isControlMode(opts.mode)
+        ? `judged=${judgeN} tokens_in=${tokensIn}`
+        : `R@5=${(overall.hit5 / overall.n * 100).toFixed(1)}% R@1=${(overall.hit1 / overall.n * 100).toFixed(1)}% lat_avg=${(overall.total_latency_ms / overall.n).toFixed(0)}ms`
+      console.log(`[run] ${qi + 1}/${questions.length} ${progress} wall=${wallSec.toFixed(0)}s`)
     }
   }
 
@@ -633,44 +659,50 @@ async function main(): Promise<void> {
   if (opts.granularity !== 'chunk') {
     console.log(`NOTE: granularity=${opts.granularity}. For a fair gbrain comparison, use --granularity chunk.`)
   }
-  console.log()
-  console.log(
-    `  ${'Category'.padEnd(30)} ${'N'.padStart(4)}  ${'R@1'.padStart(7)} ${'R@5'.padStart(7)} ${'R@10'.padStart(7)}  ${'avg ms'.padStart(8)}`,
-  )
-  const dash = '-'
-  console.log(
-    `  ${dash.repeat(30)} ${dash.repeat(4)}  ${dash.repeat(7)} ${dash.repeat(7)} ${dash.repeat(7)}  ${dash.repeat(8)}`,
-  )
-  for (const cat of [...cats.keys()].sort()) {
-    const s = cats.get(cat)!
+  if (isControlMode(opts.mode)) {
+    console.log()
+    console.log(`Control baseline '${opts.mode}' — no retrieval, Recall@K not applicable.`)
+    console.log(`Accuracy is below; token cost is the efficiency signal (full-context sends the whole haystack).`)
+  } else {
+    console.log()
     console.log(
-      `  ${cat.padEnd(30)} ${String(s.n).padStart(4)}  ` +
+      `  ${'Category'.padEnd(30)} ${'N'.padStart(4)}  ${'R@1'.padStart(7)} ${'R@5'.padStart(7)} ${'R@10'.padStart(7)}  ${'avg ms'.padStart(8)}`,
+    )
+    const dash = '-'
+    console.log(
+      `  ${dash.repeat(30)} ${dash.repeat(4)}  ${dash.repeat(7)} ${dash.repeat(7)} ${dash.repeat(7)}  ${dash.repeat(8)}`,
+    )
+    for (const cat of [...cats.keys()].sort()) {
+      const s = cats.get(cat)!
+      console.log(
+        `  ${cat.padEnd(30)} ${String(s.n).padStart(4)}  ` +
+          `${(s.hit1 / s.n * 100).toFixed(1).padStart(6)}% ` +
+          `${(s.hit5 / s.n * 100).toFixed(1).padStart(6)}% ` +
+          `${(s.hit10 / s.n * 100).toFixed(1).padStart(6)}%  ` +
+          `${(s.total_latency_ms / s.n).toFixed(0).padStart(8)}`,
+      )
+    }
+    console.log(
+      `  ${dash.repeat(30)} ${dash.repeat(4)}  ${dash.repeat(7)} ${dash.repeat(7)} ${dash.repeat(7)}  ${dash.repeat(8)}`,
+    )
+    const s = overall
+    console.log(
+      `  ${'OVERALL'.padEnd(30)} ${String(s.n).padStart(4)}  ` +
         `${(s.hit1 / s.n * 100).toFixed(1).padStart(6)}% ` +
         `${(s.hit5 / s.n * 100).toFixed(1).padStart(6)}% ` +
         `${(s.hit10 / s.n * 100).toFixed(1).padStart(6)}%  ` +
         `${(s.total_latency_ms / s.n).toFixed(0).padStart(8)}`,
     )
+    console.log()
+    console.log('References (LongMemEval-S, per-question canonical-doc scoring):')
+    console.log('  gbrain published (text-embedding-3-large + hybrid + rerank): R@5 = 97.6%')
+    console.log('  gbrain published (BM25-only baseline):                       R@5 = 19.8%')
+    console.log('  PLUR own measurements (2026-06-03, this harness, TURN granularity):')
+    console.log('    BM25-only (turn):                                          R@5 = 93.2%')
+    console.log('    Hybrid bge-small (turn):                                   R@5 = 96.2%')
+    console.log('  NOTE: gbrain indexes at CHUNK granularity — these turn-granularity')
+    console.log('        numbers are NOT directly comparable. Re-run with --granularity chunk.')
   }
-  console.log(
-    `  ${dash.repeat(30)} ${dash.repeat(4)}  ${dash.repeat(7)} ${dash.repeat(7)} ${dash.repeat(7)}  ${dash.repeat(8)}`,
-  )
-  const s = overall
-  console.log(
-    `  ${'OVERALL'.padEnd(30)} ${String(s.n).padStart(4)}  ` +
-      `${(s.hit1 / s.n * 100).toFixed(1).padStart(6)}% ` +
-      `${(s.hit5 / s.n * 100).toFixed(1).padStart(6)}% ` +
-      `${(s.hit10 / s.n * 100).toFixed(1).padStart(6)}%  ` +
-      `${(s.total_latency_ms / s.n).toFixed(0).padStart(8)}`,
-  )
-  console.log()
-  console.log('References (LongMemEval-S, per-question canonical-doc scoring):')
-  console.log('  gbrain published (text-embedding-3-large + hybrid + rerank): R@5 = 97.6%')
-  console.log('  gbrain published (BM25-only baseline):                       R@5 = 19.8%')
-  console.log('  PLUR own measurements (2026-06-03, this harness, TURN granularity):')
-  console.log('    BM25-only (turn):                                          R@5 = 93.2%')
-  console.log('    Hybrid bge-small (turn):                                   R@5 = 96.2%')
-  console.log('  NOTE: gbrain indexes at CHUNK granularity — these turn-granularity')
-  console.log('        numbers are NOT directly comparable. Re-run with --granularity chunk.')
 
   // llm_judge accuracy ± SD over runs (#10).
   let accuracy: ReturnType<typeof aggregateRuns> | null = null
@@ -695,8 +727,8 @@ async function main(): Promise<void> {
     methodology,
     methodology_hash: methHash,
     stats: {
-      overall: toCategoryStat('OVERALL', overall),
-      per_category: [...cats.keys()].sort().map(c => toCategoryStat(c, cats.get(c)!)),
+      overall: toCategoryStat('OVERALL', overall, !isControlMode(opts.mode)),
+      per_category: [...cats.keys()].sort().map(c => toCategoryStat(c, cats.get(c)!, !isControlMode(opts.mode))),
     },
     accuracy,
     cost,
