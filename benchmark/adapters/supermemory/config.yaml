@@ -1,0 +1,15 @@
+# Supermemory adapter config (#17). HOSTED — disabled unless SUPERMEMORY_API_KEY set.
+adapter: supermemory
+system: supermemory          # hosted supermemory.ai engine
+client: hosted
+enabled_by: SUPERMEMORY_API_KEY
+locally_reproducible: false
+role_handling: "turns added as documents with role in the content/metadata"
+timestamps: "not used as a dedicated field"
+retrieval: "supermemory search; results mapped back to source session"
+parallelism: "single-process"
+notes: >
+  Disabled by default. Set SUPERMEMORY_API_KEY to enable; manifests flagged
+  locally_reproducible:false. Requires `pip install supermemory`. Supermemory's
+  own memorybench is our Lane B prior art. API mapping per docs; confirm on first
+  real run. Never required by tests/CI.
