@@ -1,0 +1,33 @@
+# Dataset registry (issue #9) — the single source of truth for which corpora the
+# harness runs on and how to verify them.
+#
+# The `sha256` pins the *source* file so two machines provably measure on
+# byte-identical corpora. A benchmark manifest is only comparable to another if
+# their dataset.sha256 match.
+#
+# Pinning workflow:
+#   1. The first operator with the corpus runs `./scripts/fetch-corpus.sh`.
+#   2. If `sha256` below is empty, the fetch/verify step prints the computed
+#      digest and exits non-zero (UNPINNED) instead of silently accepting it.
+#   3. Confirm the file is the official release, paste the digest into `sha256`
+#      here, commit it. From then on every run verifies against this pin and
+#      fails loudly on any mismatch (corrupt / partial / wrong file).
+#
+# LongMemEval variants on HuggingFace (xiaowu0162/longmemeval):
+#   - longmemeval_s.json      : the "S" split (compact haystack) — what we measure on
+#   - longmemeval_m.json      : the "M" split (larger haystacks)
+#   - longmemeval_oracle.json : oracle (answer sessions only)
+# Other releases exist (`longmemeval-cleaned` — the official cleaned re-release —
+# and `longmemeval-v2`). We pin the exact file we measured on and document the
+# choice here rather than tracking "latest".
+
+datasets:
+  longmemeval-s:
+    name: LongMemEval-S
+    source: hf:xiaowu0162/longmemeval
+    repo_type: dataset
+    file: data/longmemeval_s.json        # path within the HuggingFace repo
+    local: corpus/longmemeval_s.json     # where the harness reads it
+    sha256: ""                           # UNPINNED — record after first verified download (see header)
+    license: "research use; cite Wu et al. 2024 (arXiv:2410.10813) — see dataset card"
+    n_questions: 500
