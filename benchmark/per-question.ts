@@ -233,8 +233,9 @@ function variantSuffix(granularity: Granularity, dedupSessions: boolean): string
 }
 
 /** Checkpoint filename for a question. Kept separate per granularity AND per
- *  dedup setting so runs with different scoring don't overwrite each other. */
-function checkpointName(questionId: string, granularity: Granularity, dedupSessions: boolean): string {
+ *  dedup setting so runs with different scoring don't overwrite each other.
+ *  Exported for unit testing. */
+export function checkpointName(questionId: string, granularity: Granularity, dedupSessions: boolean): string {
   return `${questionId}${variantSuffix(granularity, dedupSessions)}.json`
 }
 
@@ -252,8 +253,9 @@ function fileVariant(fname: string): { granularity: Granularity; dedupSessions: 
   return { granularity, dedupSessions }
 }
 
-/** True if a checkpoint file belongs to the run we're currently performing. */
-function checkpointMatches(fname: string, granularity: Granularity, dedupSessions: boolean): boolean {
+/** True if a checkpoint file belongs to the run we're currently performing.
+ *  Exported for unit testing. */
+export function checkpointMatches(fname: string, granularity: Granularity, dedupSessions: boolean): boolean {
   const v = fileVariant(fname)
   return v !== null && v.granularity === granularity && v.dedupSessions === dedupSessions
 }
