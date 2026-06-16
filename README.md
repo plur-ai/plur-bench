@@ -103,11 +103,55 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 
 | Element | Choice | Why |
 |---|---|---|
-| **Corpus** | LongMemEval-S 500 questions from the official HuggingFace release | Same dataset gbrain published on |
+| **Corpus** | LongMemEval-S 500 questions from the official HuggingFace release, sha256-pinned in `config/datasets.yaml` | Same dataset gbrain published on; the pin makes runs byte-reproducible — see [Corpus integrity](#corpus-integrity--reproducibility) |
 | **Protocol** | per-question: each question gets its own isolated corpus (only its haystack) | This is what gbrain, mem0, Letta all use. **Combined-corpus protocol is dramatically harder and not what the LongMemEval paper specifies.** |
 | **Scoring** | canonical_doc: a retrieved unit from `answer_session_ids` must be in top-K | Same hit definition gbrain uses (session-membership). |
 | **Granularity** | what a "unit" is — `--granularity turn\|chunk\|session` | **The lever that makes scores comparable.** gbrain = chunk. Default `turn` is *not* comparable. See below. |
 | **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
+
+---
+
+## Corpus integrity & reproducibility
+
+A benchmark number means nothing unless two people can prove they ran on the
+**same bytes**. `config/datasets.yaml` is the single source of truth for each
+corpus — its source, the file the harness reads, its license, question count,
+and a pinned **sha256**:
+
+```yaml
+datasets:
+  longmemeval-s:
+    name: LongMemEval-S
+    source: hf:xiaowu0162/longmemeval
+    file: data/longmemeval_s.json        # path within the HuggingFace repo
+    local: corpus/longmemeval_s.json     # where the harness reads it
+    sha256: ""                           # pinned digest (empty = not yet pinned)
+    n_questions: 500
+```
+
+- **Fetch verifies.** `./scripts/fetch-corpus.sh` downloads the corpus, places it
+  at `corpus/longmemeval_s.json`, and checks its sha256 against the pin. A
+  corrupt, partial, or wrong file **fails the run**; it never silently accepts
+  unverified bytes.
+- **First-run pinning.** Until `sha256` is filled, fetch/verify prints the
+  computed digest and stops (`UNPINNED`). Confirm it is the official release,
+  paste the digest into `config/datasets.yaml`, commit — from then on every run
+  is gated against it.
+- **Every run is traceable.** The harness logs `corpus_sha256=…` at load and, if
+  the dataset is pinned, confirms the match (or warns loudly on mismatch). This
+  digest is what #7 embeds in each run manifest as `dataset.sha256`.
+
+```bash
+pnpm verify-corpus                       # check corpus/longmemeval_s.json against the pin
+# or an arbitrary file:
+npx tsx scripts/verify-corpus.ts --file <path> --expect <sha256>
+```
+
+Exit codes: `0` match · `1` mismatch · `2` unpinned (digest printed) · `3` missing/args.
+
+LongMemEval ships several variants (`longmemeval-cleaned`, `longmemeval-v2`); we
+pin the exact file we measured on rather than tracking "latest" — see the
+comments in `config/datasets.yaml`.
 
 ---
 
