@@ -1,0 +1,23 @@
+# mem0 OSS adapter config (#16). Content sha256 → methodology.system.adapter_config.
+# Fidelity rule: every result-affecting value cites mem0's documented local setup.
+adapter: mem0
+system: mem0-oss              # mem0.Memory (local), NOT the hosted MemoryClient
+client: local                # https://docs.mem0.ai/open-source/quickstart — local Memory
+# Avoids the hosted-reproduction trap (mem0ai/mem0#2800, #3944): mem0's eval
+# scripts call the hosted platform; we run fully local for reproducibility.
+mem0_config:                 # passed verbatim to Memory.from_config()
+  llm:
+    provider: openai
+    config: { model: gpt-4o-mini }   # mem0 docs default; matches our judge/answer tier
+  embedder:
+    provider: openai
+    config: { model: text-embedding-3-small }  # mem0 docs default local embedder
+role_handling: "each turn added as a message with its role preserved (mem0.add messages=[...])"
+timestamps: "passed in metadata.timestamp (dedicated field), never concatenated into text"
+retrieval: "mem0.Memory.search(query, user_id, limit=k); native scoring"
+parallelism: "single-process, synchronous add/search"
+locally_reproducible: true   # OSS + local models; no hosted platform
+notes: >
+  Requires `pip install mem0ai` in the Python env the harness spawns. OPENAI_API_KEY
+  is needed for mem0's own LLM/embedder calls (mem0's local mode still uses an LLM
+  to distil memories). Swap llm/embedder providers to ollama for a fully offline run.

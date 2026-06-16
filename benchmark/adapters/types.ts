@@ -68,4 +68,6 @@ export interface MemorySystem {
   answer?(query: string, context: string): Promise<{ answer: string; tokens_in?: number; tokens_out?: number }>
   /** Free per-question state. */
   reset(): Promise<void>
+  /** Tear down any held resources (e.g. a subprocess) at end of run. Optional. */
+  close?(): void | Promise<void>
 }

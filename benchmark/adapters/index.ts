@@ -11,10 +11,28 @@ import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { sha256OfFile } from '../corpus.js'
 
+import type { MemorySystem } from './types.js'
+import { makeMem0Adapter } from './mem0/adapter.js'
+
 export type { MemorySystem, AdapterSession, AdapterHit, SearchResult, AdapterCapabilities, IngestOptions } from './types.js'
 export { PlurAdapter } from './plur.js'
+export { SubprocessRpc, SubprocessMemorySystem } from './subprocess.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/** Non-PLUR adapter names selectable via --adapter. PLUR is built directly by
+ *  the harness (it needs mode/granularity/embedder opts). External adapters are
+ *  registered here; hosted ones (#17) are gated inside their builders. */
+export const EXTERNAL_ADAPTERS: Record<string, () => MemorySystem> = {
+  mem0: makeMem0Adapter,
+}
+
+/** Build a non-PLUR adapter by name. Throws on unknown names. */
+export function getExternalAdapter(name: string): MemorySystem {
+  const make = EXTERNAL_ADAPTERS[name]
+  if (!make) throw new Error(`unknown adapter '${name}'. Known: plur, ${Object.keys(EXTERNAL_ADAPTERS).join(', ')}`)
+  return make()
+}
 
 /** Path to an adapter's committed config file. */
 export function adapterConfigPath(name: string): string {

@@ -94,7 +94,7 @@ test('renderComparison renders a run row with its comparability flag', () => {
     methodology: buildMethodology(baseInput),
     methodology_hash: 'h',
     stats: { overall: { category: 'OVERALL', n: 500, r_at_1: 0.89, r_at_5: 0.976, r_at_10: 0.99, avg_latency_ms: 1 }, per_category: [] },
-    accuracy: null, cost: null,
+    accuracy: null, cost: null, locally_reproducible: true,
   }
   const out = renderComparison([manifest], REG)
   assert.match(out, /plur \(this harness\)/)
