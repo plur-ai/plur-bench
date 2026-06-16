@@ -1,0 +1,15 @@
+# PLUR adapter config (#15). PLUR is the reference adapter — these are the pinned
+# retrieval choices the harness uses. The file's content sha256 is recorded in
+# methodology.system.adapter_config so a run is tied to this exact configuration.
+adapter: plur
+retrieval:
+  fusion: rrf
+  rrf_k: 60                     # src/plur-core/hybrid-search.ts rrfMerge: 1/(60+rank+1)
+  rrf_cosine_reweight: 0.0      # pure RRF — gbrain additionally blends 0.3·cosine
+  bm25_fetch_multiplier: 3      # bm25 candidate pool = 3×fetchN before fusion
+  vector_fetch_multiplier: 2    # vector candidate pool = 2×fetchN before fusion
+  rerank_min_fetch: 50          # rerank reorders max(k, 50) candidates
+  bm25_term_match: substring    # fts.ts counts substring overlap (more lenient than tokenized BM25)
+role_handling: "roles preserved as 'role: content' in the chunked page"
+timestamps: "not used as a retrieval field"
+parallelism: "single-process, synchronous retrieval"

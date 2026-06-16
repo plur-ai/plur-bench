@@ -349,6 +349,37 @@ PLUR_JUDGE=mock pnpm bm25 --corpus locomo --preset mem0-paper --scoring llm_judg
 
 ---
 
+## Adapters — running competitors in-harness (Lane B)
+
+Lane A compares PLUR against competitors' *published* numbers. **Lane B** runs
+their code inside plur-bench under an identical protocol — same corpus bytes,
+same scoring, same judge — via a `MemorySystem` adapter layer. Full design:
+[`docs/lane-b-adapters.md`](docs/lane-b-adapters.md).
+
+The interface (`benchmark/adapters/types.ts`) is deliberately small — `ingest`,
+`search`, optional `answer`, `reset`, plus capability flags — and keeps **roles
+and timestamps as typed inputs** (mis-mapping them was the #1 cause of the
+Zep↔mem0 dispute). Each `search` hit carries its `session`, so the existing
+`canonical_doc` R@K scorer works across every adapter unchanged.
+
+- **PLUR is the first adapter** (`benchmark/adapters/plur.ts`) — it wraps the
+  vendored-core retrieval and the whole harness now runs through it. Engram
+  construction is shared (`benchmark/engrams.ts`), so the adapter is
+  **identical-by-construction** to the old inline path: zero score drift,
+  enforced by a unit test (adapter hits == the raw `searchEngrams` call) and by
+  the CI fixture run (golden R@5 unchanged).
+- **Every adapter ships a committed config** (`benchmark/adapters/<name>/config.yaml`)
+  whose content hash is recorded in `methodology.system.adapter_config`. Each
+  result-affecting setting must cite the vendor's documented best practice.
+- **External (Python) systems** speak a newline-delimited JSON-RPC over stdio to
+  a per-system subprocess — process-isolated and mockable, so tests/CI stay
+  keyless and dependency-free. (Implemented in #16 onward.)
+- **Hosted systems** (Zep Cloud, Supermemory) are prepared but disabled by
+  default; they activate only with an env key and are flagged
+  `locally_reproducible: false`.
+
+---
+
 ## Granularity — the comparability lever
 
 How a conversation is sliced into search units decides what the numbers *mean*.
