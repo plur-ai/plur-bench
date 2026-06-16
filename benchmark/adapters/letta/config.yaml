@@ -1,0 +1,16 @@
+# Letta adapter config (#17). Content sha256 → methodology.system.adapter_config.
+adapter: letta
+system: letta-oss              # letta-ai/letta (Apache 2.0), agentic memory
+client: local                 # local Letta server (docker-compose `letta`)
+server_url: http://localhost:8283   # override via LETTA_BASE_URL
+model: gpt-4o-mini            # agent LLM; Letta docs default
+role_handling: "turns sent as messages with their role preserved"
+timestamps: "session timestamp included in message metadata"
+bundled_answer: true          # Letta is an agent — it generates the answer; scored on its output
+grading: "Letta leaderboard uses a SimpleQA-style judge; our binary llm_judge approximates it"
+retrieval: "agent recall memory; for R@K we map cited archival-memory sources back to sessions"
+parallelism: "single-process, synchronous agent turns"
+locally_reproducible: true
+notes: >
+  Requires `pip install letta` + a running Letta server and OPENAI_API_KEY.
+  API mapping follows Letta's docs; confirm against the installed release. Not run in CI.

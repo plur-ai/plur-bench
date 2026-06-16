@@ -1,0 +1,22 @@
+# Graphiti adapter config (#17). Content sha256 → methodology.system.adapter_config.
+adapter: graphiti
+system: graphiti-oss            # getzep/graphiti (Apache 2.0) — Zep's OSS core
+client: local
+graph_db:
+  driver: neo4j                 # docker-compose service `neo4j`
+  uri: bolt://localhost:7687    # override via NEO4J_URI
+llm:
+  provider: openai
+  config: { model: gpt-4o-mini }   # graphiti docs default for entity/edge extraction
+embedder:
+  provider: openai
+  config: { model: text-embedding-3-small }
+role_handling: "each turn added with its role/speaker as the episode source"
+timestamps: "session timestamp passed as the episode reference_time (temporal KG); never in text"
+retrieval: "graphiti.search(query, num_results=k); node+edge hits mapped to source session"
+parallelism: "single-process, synchronous add_episode/search"
+locally_reproducible: true
+notes: >
+  Requires `pip install graphiti-core` + a running Neo4j (docker compose up neo4j)
+  and OPENAI_API_KEY for extraction. Field/API mapping follows graphiti's docs;
+  confirm against the installed release on the first real run. Not run in CI.

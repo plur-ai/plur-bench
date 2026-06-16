@@ -13,6 +13,12 @@ import { sha256OfFile } from '../corpus.js'
 
 import type { MemorySystem } from './types.js'
 import { makeMem0Adapter } from './mem0/adapter.js'
+import { makeGraphitiAdapter } from './graphiti/adapter.js'
+import { makeLettaAdapter } from './letta/adapter.js'
+import { makeLangmemAdapter } from './langmem/adapter.js'
+import { makeMemobaseAdapter } from './memobase/adapter.js'
+import { makeZepCloudAdapter } from './zep-cloud/adapter.js'
+import { makeSupermemoryAdapter } from './supermemory/adapter.js'
 
 export type { MemorySystem, AdapterSession, AdapterHit, SearchResult, AdapterCapabilities, IngestOptions } from './types.js'
 export { PlurAdapter } from './plur.js'
@@ -22,9 +28,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /** Non-PLUR adapter names selectable via --adapter. PLUR is built directly by
  *  the harness (it needs mode/granularity/embedder opts). External adapters are
- *  registered here; hosted ones (#17) are gated inside their builders. */
+ *  registered here; hosted ones (#17) throw inside their builders unless their
+ *  API key is set. */
 export const EXTERNAL_ADAPTERS: Record<string, () => MemorySystem> = {
+  // local OSS (priority order)
   mem0: makeMem0Adapter,
+  graphiti: makeGraphitiAdapter,
+  letta: makeLettaAdapter,
+  langmem: makeLangmemAdapter,
+  memobase: makeMemobaseAdapter,
+  // hosted — disabled unless the API key is set
+  'zep-cloud': makeZepCloudAdapter,
+  supermemory: makeSupermemoryAdapter,
 }
 
 /** Build a non-PLUR adapter by name. Throws on unknown names. */

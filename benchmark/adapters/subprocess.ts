@@ -20,15 +20,25 @@ const DEFAULT_TIMEOUT_MS = 120_000
 
 /** Minimal newline-delimited JSON-RPC client over a child process's stdio. */
 export class SubprocessRpc {
-  private proc: ChildProcessWithoutNullStreams
+  private proc: ChildProcessWithoutNullStreams | null = null
   private buf = ''
   private queue: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }> = []
   private deadError: Error | null = null
+  private command: string[]
+  private opts: { cwd?: string; env?: NodeJS.ProcessEnv }
 
   constructor(command: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
-    this.proc = spawn(command[0], command.slice(1), {
-      cwd: opts.cwd,
-      env: opts.env ?? process.env,
+    // Lazy: the subprocess is not spawned until the first call(). Constructing an
+    // adapter (e.g. for the registry) therefore starts no process.
+    this.command = command
+    this.opts = opts
+  }
+
+  private ensure(): void {
+    if (this.proc) return
+    this.proc = spawn(this.command[0], this.command.slice(1), {
+      cwd: this.opts.cwd,
+      env: this.opts.env ?? process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
     }) as ChildProcessWithoutNullStreams
     let stderr = ''
@@ -72,14 +82,16 @@ export class SubprocessRpc {
 
   call(method: string, params: unknown, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> {
     if (this.deadError) return Promise.reject(this.deadError)
+    try { this.ensure() } catch (e) { return Promise.reject(e as Error) }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`subprocess call '${method}' timed out after ${timeoutMs}ms`)), timeoutMs)
       this.queue.push({ resolve, reject, timer })
-      this.proc.stdin.write(JSON.stringify({ method, params }) + '\n')
+      this.proc!.stdin.write(JSON.stringify({ method, params }) + '\n')
     })
   }
 
   close(): void {
+    if (!this.proc) return
     try { this.proc.stdin.end() } catch { /* ignore */ }
     try { this.proc.kill() } catch { /* ignore */ }
   }
@@ -135,4 +147,32 @@ export class SubprocessMemorySystem implements MemorySystem {
   close(): void {
     this.rpc.close()
   }
+}
+
+/**
+ * Convenience builder for a Python-backed adapter (#17). `requireEnv` gates
+ * hosted adapters: if the env key is absent the builder throws a clear message
+ * (the disabled-by-default posture) rather than spawning. The server is never
+ * spawned until the first RPC call.
+ */
+export function pythonMemorySystem(spec: {
+  name: string
+  version?: string
+  capabilities: AdapterCapabilities
+  serverPath: string
+  requireEnv?: string
+}): SubprocessMemorySystem {
+  if (spec.requireEnv && !process.env[spec.requireEnv]?.trim()) {
+    throw new Error(
+      `${spec.name} adapter is disabled by default — it requires ${spec.requireEnv}. ` +
+      `Set the key to enable it; hosted runs are flagged locally_reproducible:false.`,
+    )
+  }
+  const python = process.env.PLUR_PYTHON?.trim() || 'python3'
+  return new SubprocessMemorySystem({
+    name: spec.name,
+    version: process.env[`${spec.name.toUpperCase().replace(/-/g, '_')}_VERSION`]?.trim() || spec.version || 'oss',
+    capabilities: spec.capabilities,
+    command: [python, spec.serverPath],
+  })
 }
