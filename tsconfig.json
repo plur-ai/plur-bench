@@ -1,0 +1,17 @@
+{
+  "//": "Typecheck config for CI (#13). Harness runs under tsx, so noEmit + allowImportingTsExtensions (tests import sibling .ts directly). Excludes two legacy files (benchmark/run.ts, scripts/import-longmemeval.ts) that import a ../packages/core monorepo layout not vendored here — superseded by src/plur-core + run-matrix.ts, out of scope for this gate.",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"]
+  },
+  "include": ["benchmark/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["node_modules", "benchmark/run.ts", "scripts/import-longmemeval.ts"]
+}
