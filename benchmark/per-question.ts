@@ -27,14 +27,12 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { searchEngrams, engramSearchText } from '../src/plur-core/fts.js'
-import { rrfMerge, applyReranker } from '../src/plur-core/hybrid-search.js'
-import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/index.js'
-import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
-import type { Engram } from '../src/plur-core/schemas/engram.js'
-import { chunkText } from './chunker.js'
+import { resolveRerankerName } from '../src/plur-core/rerankers/index.js'
+import { resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
 import type { DatasetMeta } from './corpus.js'
+import { buildEngrams, type Granularity } from './engrams.js'
+import { PlurAdapter, adapterConfigHash, type AdapterSession } from './adapters/index.js'
 import {
   buildMethodology,
   methodologyHash,
@@ -54,28 +52,12 @@ import {
 import { loadJudgePrompt, renderJudgePrompt, judgeQuestion, aggregateRuns } from './judge-scoring.js'
 import { parseLocomo } from './locomo.js'
 
-/**
- * How each conversation is sliced into search units. This is the lever that
- * makes our numbers comparable (or not) to gbrain's:
- *   - 'turn'    : one unit per conversation message (PLUR's original default).
- *   - 'chunk'   : one page per session, sliced into 300-word chunks — MATCHES
- *                 gbrain. Use this for any gbrain comparison.
- *   - 'session' : one unit per whole session (coarsest; note it truncates at
- *                 the embedder's context limit, so it is only a clean control
- *                 for the keyword/BM25 mode, not the vector modes).
- */
-export type Granularity = 'turn' | 'chunk' | 'session'
+export type { Granularity } from './engrams.js'
+export { buildEngrams } from './engrams.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const DEFAULT_CORPUS = path.join(__dirname, '../corpus/longmemeval_s.json')
-
-function cosineSim(a: Float32Array, b: Float32Array): number {
-  let dot = 0, na = 0, nb = 0
-  const n = Math.min(a.length, b.length)
-  for (let i = 0; i < n; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb) + 1e-12)
-}
 
 const CACHE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'plur-bench-pq-cache-'))
 process.on('exit', () => {
@@ -209,86 +191,6 @@ export interface Stats {
 
 const emptyStats = (): Stats => ({ n: 0, hit1: 0, hit5: 0, hit10: 0, total_latency_ms: 0 })
 
-function makeEngram(idCounter: number, statement: string, source: string): Engram {
-  return {
-    id: `pq-${idCounter}`,
-    version: 1,
-    status: 'active',
-    consolidated: false,
-    type: 'behavioral',
-    scope: 'global',
-    visibility: 'private',
-    statement,
-    source,
-    derivation_count: 0,
-    pack: null,
-    abstract: null,
-    derived_from: null,
-    knowledge_type: { memory_class: 'semantic', cognitive_level: 'apply' },
-    tags: [],
-    activation: {
-      retrieval_strength: 0.7,
-      storage_strength: 1,
-      frequency: 0,
-      last_accessed: new Date().toISOString().slice(0, 10),
-    },
-    associations: [],
-    feedback_signals: { positive: 0, negative: 0, neutral: 0 },
-  } as unknown as Engram
-}
-
-/**
- * Turn one question's haystack into search units, at the requested granularity.
- * Returns the engrams plus, for each engram, which session (1-based) it came
- * from — that session number is what scoring checks against the answer sessions.
- *
- * Exported so it can be unit-tested without the full corpus.
- */
-export function buildEngrams(
-  q: Pick<LMEvalQuestion, 'question_id' | 'haystack_sessions'>,
-  granularity: Granularity,
-): { engrams: Engram[]; engramSession: number[] } {
-  const engrams: Engram[] = []
-  const engramSession: number[] = []
-  let counter = 0
-
-  for (let si = 0; si < q.haystack_sessions.length; si++) {
-    const sessNum = si + 1
-    const src = `pq:${q.question_id}:s${sessNum}`
-
-    if (granularity === 'turn') {
-      // One engram per message.
-      for (const turn of q.haystack_sessions[si]) {
-        const content = (turn?.content ?? '').trim()
-        if (!content) continue
-        engrams.push(makeEngram(counter++, content, src))
-        engramSession.push(sessNum)
-      }
-      continue
-    }
-
-    // 'chunk' and 'session': first glue the session's messages into one page
-    // (role-tagged), the way gbrain stores one markdown page per session.
-    const page = q.haystack_sessions[si]
-      .map(t => {
-        const content = (t?.content ?? '').trim()
-        if (!content) return ''
-        const role = (t?.role ?? '').trim()
-        return role ? `${role}: ${content}` : content
-      })
-      .filter(Boolean)
-      .join('\n\n')
-    if (!page) continue
-
-    const units = granularity === 'chunk' ? chunkText(page) : [page]
-    for (const u of units) {
-      engrams.push(makeEngram(counter++, u, src))
-      engramSession.push(sessNum)
-    }
-  }
-
-  return { engrams, engramSession }
-}
 
 /**
  * Collapse a rank-ordered list of session numbers to the highest-ranked unit
@@ -428,23 +330,27 @@ async function main(): Promise<void> {
   console.log(`[setup] ${lmeval.length} questions loaded${format === 'locomo' ? ` (LOCOMO${opts.excludeAdversarial ? ', adversarial excluded' : ''})` : ''}`)
   const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
 
-  let embedder: ReturnType<typeof getEmbedder> | null = null
   let embedderName: string | null = null
   if (opts.mode === 'hybrid' || opts.mode === 'rerank') {
-    const name = resolveEmbedderName()
-    embedderName = name
-    console.log(`[setup] embedder=${name}`)
-    embedder = getEmbedder(name)
+    embedderName = resolveEmbedderName()
+    console.log(`[setup] embedder=${embedderName}`)
   }
-  let reranker: ReturnType<typeof getReranker> | null = null
   let rerankerName: string | null = null
   if (opts.mode === 'rerank') {
     const name = resolveRerankerName()
-    const resolved = name === 'off' ? 'bge-reranker-v2-m3' : name
-    rerankerName = resolved
-    console.log(`[setup] reranker=${resolved}`)
-    reranker = getReranker(resolved)
+    rerankerName = name === 'off' ? 'bge-reranker-v2-m3' : name
+    console.log(`[setup] reranker=${rerankerName}`)
   }
+
+  // Retrieval runs through the MemorySystem adapter layer (#15). The PLUR
+  // adapter wraps the vendored core; built once, reused per question via
+  // ingest(). Control modes do no retrieval, so no adapter.
+  const plurAdapter = isControlMode(opts.mode)
+    ? null
+    : new PlurAdapter(
+        { mode: opts.mode as 'bm25' | 'hybrid' | 'rerank', granularity: opts.granularity, embedderName, rerankerName },
+        process.env.PLUR_VENDORED_CORE_REF?.trim() || 'vendored-core',
+      )
 
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
   // unless the offline mock judge is selected.
@@ -495,11 +401,15 @@ async function main(): Promise<void> {
       embedder: embedderName,
       reranker: rerankerName,
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
-      // LOCOMO adapter records the speaker/role + dia-id mapping — the exact
-      // point where mem0's run of Zep was disputed (#12).
-      adapter_config: format === 'locomo'
-        ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
-        : {},
+      // adapter_config ties the run to the committed adapter config file by
+      // its content hash (#15); LOCOMO adds the speaker/role + dia-id mapping —
+      // the exact point where mem0's run of Zep was disputed (#12).
+      adapter_config: {
+        ...(plurAdapter ? { adapter: 'plur', config_sha256: adapterConfigHash('plur') } : {}),
+        ...(format === 'locomo'
+          ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
+          : {}),
+      },
     },
     comparability: { target: opts.comparabilityTarget, caveats: [] },
     scoring: opts.scoring === 'llm_judge'
@@ -600,8 +510,10 @@ async function main(): Promise<void> {
         ? buildEngrams(q, 'session').engrams.map(e => (e.statement ?? '').trim()).filter(Boolean)
         : []
     } else {
-      const { engrams, engramSession } = buildEngrams(q, opts.granularity)
-      if (engrams.length === 0) continue
+      // Skip questions with no usable content (matches the old empty-engrams
+      // skip) or no answer-session mapping — keeps the question set identical.
+      const hasContent = q.haystack_sessions.some(s => s.some(t => (t?.content ?? '').trim()))
+      if (!hasContent) continue
 
       const canonical = new Set<number>()
       for (let i = 0; i < q.haystack_session_ids.length; i++) {
@@ -611,46 +523,24 @@ async function main(): Promise<void> {
       }
       if (canonical.size === 0) continue
 
+      // Retrieval through the MemorySystem adapter (#15). Same vendored-core
+      // calls as before, now behind the interface — identical hits/ordering.
+      const sessionsInput: AdapterSession[] = q.haystack_sessions.map((turns, i) => ({
+        index: i + 1,
+        turns: turns.map(t => ({ role: t.role ?? '', content: t.content ?? '' })),
+      }))
       const t0 = process.hrtime.bigint()
-      let results: Engram[] = []
-      if (opts.mode === 'bm25') {
-        results = searchEngrams(engrams, q.question, opts.topK)
-      } else {
-        const fetchN = opts.mode === 'rerank' ? Math.max(opts.topK, 50) : opts.topK
-        const bm25 = searchEngrams(engrams, q.question, Math.min(engrams.length, fetchN * 3))
-        const adapter = embedder!
-        const texts = engrams.map(engramSearchText)
-        const [queryVec, engramVecs] = await Promise.all([
-          adapter.embed(q.question),
-          adapter.embedBatch(texts),
-        ])
-        const vecScores: Array<{ engram: Engram; score: number }> = []
-        for (let i = 0; i < engrams.length; i++) {
-          vecScores.push({ engram: engrams[i], score: cosineSim(queryVec, engramVecs[i]) })
-        }
-        vecScores.sort((a, b) => b.score - a.score)
-        const vecTop = vecScores.slice(0, Math.min(engrams.length, fetchN * 2)).map(s => s.engram)
-        const merged = rrfMerge([bm25, vecTop])
-        if (opts.mode === 'rerank') {
-          const reranked = await applyReranker(merged, q.question, { reranker: reranker! })
-          results = reranked.engrams.slice(0, opts.topK)
-        } else {
-          results = merged.slice(0, opts.topK)
-        }
-      }
+      await plurAdapter!.ingest(sessionsInput)
+      const { hits } = await plurAdapter!.search(q.question, opts.topK)
       lat_ms = Number(process.hrtime.bigint() - t0) / 1e6
 
-      const idToSession = new Map<string, number>()
-      for (let i = 0; i < engrams.length; i++) {
-        idToSession.set(engrams[i].id, engramSession[i])
-      }
-      const rankedSessions = results.map(r => idToSession.get(r.id) ?? -1)
+      const rankedSessions = hits.map(h => h.session)
       // With --dedup-sessions, score over distinct sessions (gbrain best-per-page).
       const sessions = opts.dedupSessions ? dedupeSessions(rankedSessions) : rankedSessions
       hit_1 = sessions.length > 0 && canonical.has(sessions[0])
       hit_5 = sessions.slice(0, 5).some(s => canonical.has(s))
       hit_10 = sessions.slice(0, 10).some(s => canonical.has(s))
-      contextUnits = results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
+      contextUnits = hits.map(h => h.text).filter(Boolean)
     }
 
     // R@K accumulators (controls contribute 0 hits; rendered as null, not 0%).

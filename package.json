@@ -8,7 +8,7 @@
     "fetch-corpus": "./scripts/fetch-corpus.sh",
     "verify-corpus": "tsx scripts/verify-corpus.ts --dataset longmemeval-s",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test benchmark/*.test.ts",
+    "test": "tsx --test \"benchmark/**/*.test.ts\"",
     "ci-smoke": "tsx scripts/ci-smoke.ts",
     "ci-smoke:bless": "tsx scripts/ci-smoke.ts --bless",
     "bm25": "tsx benchmark/per-question.ts --mode bm25 --checkpoint-dir results/bm25-cp",
