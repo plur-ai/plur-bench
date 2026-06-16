@@ -230,8 +230,9 @@ stats:
   measured under different settings into one directory. (Checkpoints written
   before this stamping warn rather than reject.)
 - The `dataset.sha256` is the corpus pin from [Corpus integrity](#corpus-integrity--reproducibility);
-  `comparability.target` will reference the published-numbers registry once #8
-  lands.
+  `comparability.target` references an entry in `config/published-numbers.yaml`,
+  and `pnpm report` flags whether the run's protocol actually matches that target
+  (see [Comparison vs published numbers](#comparison-vs-published-numbers)).
 
 ---
 
