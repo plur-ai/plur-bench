@@ -1,5 +1,6 @@
 # corpus is fetched at setup, not committed (260 MB+)
 corpus/longmemeval-source/
+corpus/longmemeval_s.json
 corpus/longmemeval-s.yaml
 corpus/longmemeval-s-smoke.yaml
 

@@ -34,6 +34,14 @@ import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/ind
 import type { Engram } from '../src/plur-core/schemas/engram.js'
 import { chunkText } from './chunker.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
+import type { DatasetMeta } from './corpus.js'
+import {
+  buildMethodology,
+  methodologyHash,
+  collectEnvironment,
+  validateManifest,
+  type CategoryStat,
+} from './methodology.js'
 
 /**
  * How each conversation is sliced into search units. This is the lever that
@@ -267,27 +275,42 @@ export function checkpointMatches(fname: string, granularity: Granularity, dedup
  * checksum for a dataset whose file matches this corpus, cross-check it and warn
  * loudly on mismatch. Never throws — integrity reporting must not break a run.
  */
-function reportCorpusIntegrity(corpusPath: string): void {
+function reportCorpusIntegrity(corpusPath: string): { sha256: string; dataset: DatasetMeta | null } {
+  const sha = sha256OfFile(corpusPath)
+  console.log(`[setup] corpus_sha256=${sha}`)
+  let dataset: DatasetMeta | null = null
   try {
-    const sha = sha256OfFile(corpusPath)
-    console.log(`[setup] corpus_sha256=${sha}`)
     const cfg = loadDatasets()
-    const match = Object.values(cfg.datasets).find(
+    dataset = Object.values(cfg.datasets).find(
       m => path.basename(m.local) === path.basename(corpusPath),
-    )
-    if (!match) return
-    const pin = (match.sha256 ?? '').trim()
-    if (!/^[0-9a-f]{64}$/.test(pin)) {
-      console.log(`[setup] dataset '${match.name}' is UNPINNED in datasets.yaml (record sha256 to lock reproducibility)`)
-    } else if (pin === sha) {
-      console.log(`[setup] corpus verified against pinned sha256 for '${match.name}'`)
-    } else {
-      console.warn(`[warn] corpus sha256 does NOT match the pin for '${match.name}'`)
-      console.warn(`       expected ${pin}`)
-      console.warn(`       actual   ${sha}  — results are NOT comparable to the pinned corpus`)
+    ) ?? null
+    if (dataset) {
+      const pin = (dataset.sha256 ?? '').trim()
+      if (!/^[0-9a-f]{64}$/.test(pin)) {
+        console.log(`[setup] dataset '${dataset.name}' is UNPINNED in datasets.yaml (record sha256 to lock reproducibility)`)
+      } else if (pin === sha) {
+        console.log(`[setup] corpus verified against pinned sha256 for '${dataset.name}'`)
+      } else {
+        console.warn(`[warn] corpus sha256 does NOT match the pin for '${dataset.name}'`)
+        console.warn(`       expected ${pin}`)
+        console.warn(`       actual   ${sha}  — results are NOT comparable to the pinned corpus`)
+      }
     }
   } catch (err) {
-    console.log(`[setup] corpus integrity check skipped (${(err as Error).message})`)
+    console.log(`[setup] dataset registry check skipped (${(err as Error).message})`)
+  }
+  return { sha256: sha, dataset }
+}
+
+/** One category's aggregate stats as a manifest CategoryStat (rates in [0,1]). */
+function toCategoryStat(category: string, s: Stats): CategoryStat {
+  return {
+    category,
+    n: s.n,
+    r_at_1: s.n ? s.hit1 / s.n : 0,
+    r_at_5: s.n ? s.hit5 / s.n : 0,
+    r_at_10: s.n ? s.hit10 / s.n : 0,
+    avg_latency_ms: s.n ? s.total_latency_ms / s.n : 0,
   }
 }
 
@@ -300,23 +323,64 @@ async function main(): Promise<void> {
     console.error(`        run ./scripts/fetch-corpus.sh to download LongMemEval-S`)
     process.exit(1)
   }
-  reportCorpusIntegrity(opts.corpusPath)
+  const { sha256: corpusSha, dataset: datasetMeta } = reportCorpusIntegrity(opts.corpusPath)
   const lmeval: LMEvalQuestion[] = JSON.parse(fs.readFileSync(opts.corpusPath, 'utf8'))
   console.log(`[setup] ${lmeval.length} questions loaded`)
   const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
 
   let embedder: ReturnType<typeof getEmbedder> | null = null
+  let embedderName: string | null = null
   if (opts.mode === 'hybrid' || opts.mode === 'rerank') {
-    const name = resolveEmbedderName()
-    console.log(`[setup] embedder=${name}`)
-    embedder = getEmbedder(name)
+    embedderName = resolveEmbedderName()
+    console.log(`[setup] embedder=${embedderName}`)
+    embedder = getEmbedder(embedderName)
   }
   let reranker: ReturnType<typeof getReranker> | null = null
+  let rerankerName: string | null = null
   if (opts.mode === 'rerank') {
     const name = resolveRerankerName()
-    console.log(`[setup] reranker=${name}`)
-    reranker = getReranker(name === 'off' ? 'bge-reranker-v2-m3' : name)
+    rerankerName = name === 'off' ? 'bge-reranker-v2-m3' : name
+    console.log(`[setup] reranker=${rerankerName}`)
+    reranker = getReranker(rerankerName)
   }
+
+  // Methodology block — the audit record for this run (issue #7). The compact
+  // hash is stamped into each checkpoint so a mixed-protocol results dir is
+  // detected on resume; the full block is written to the run manifest.
+  const methodology = buildMethodology({
+    dataset: {
+      name: datasetMeta?.name ?? path.basename(opts.corpusPath),
+      sha256: corpusSha,
+      source: datasetMeta?.source ?? 'local',
+      n_questions: datasetMeta?.n_questions ?? lmeval.length,
+    },
+    protocol: {
+      style: 'per-question',
+      granularity: opts.granularity,
+      top_k: opts.topK,
+      session_dedup: opts.dedupSessions,
+    },
+    system: {
+      name: 'plur',
+      mode: opts.mode,
+      embedder: embedderName,
+      reranker: rerankerName,
+      vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
+      adapter_config: {},
+    },
+    scoring: {
+      metric: 'canonical_doc_r@k',
+      judge_model: null, // arrives with #10
+      judge_prompt_sha256: null,
+      runs: 1,
+    },
+    environment: collectEnvironment({
+      repoRoot: path.join(__dirname, '..'),
+      lockfilePath: path.join(__dirname, '../pnpm-lock.yaml'),
+    }),
+  })
+  const methHash = methodologyHash(methodology)
+  console.log(`[setup] methodology_hash=${methHash}`)
 
   const cats = new Map<string, Stats>()
   const overall = emptyStats()
@@ -327,9 +391,21 @@ async function main(): Promise<void> {
     const existing = fs.readdirSync(opts.checkpointDir).filter(f => checkpointMatches(f, opts.granularity, opts.dedupSessions))
     if (existing.length > 0) {
       console.log(`[resume] loading ${existing.length} existing checkpoints from ${opts.checkpointDir}`)
+      let warnedLegacy = false
       for (const fname of existing) {
         try {
           const r = JSON.parse(fs.readFileSync(path.join(opts.checkpointDir, fname), 'utf8'))
+          // Reject a results dir that mixes protocols (issue #7 acceptance).
+          if (typeof r.methodology_hash === 'string') {
+            if (r.methodology_hash !== methHash) {
+              console.error(`[fatal] ${fname} was written under a different methodology (hash ${r.methodology_hash} != ${methHash}).`)
+              console.error(`        This checkpoint dir mixes protocols — its numbers are not comparable. Use a fresh --checkpoint-dir.`)
+              process.exit(1)
+            }
+          } else if (!warnedLegacy) {
+            console.warn(`[warn] checkpoint ${fname} predates methodology stamping; cannot verify its protocol matches this run.`)
+            warnedLegacy = true
+          }
           const stats = cats.get(r.category) ?? emptyStats()
           stats.n++
           stats.hit1 += r.hit_1 ? 1 : 0
@@ -427,6 +503,8 @@ async function main(): Promise<void> {
       fs.writeFileSync(
         cpTmp,
         JSON.stringify({
+          schema_version: 1,
+          methodology_hash: methHash,
           question_id: q.question_id,
           category: q.question_type,
           mode: opts.mode,
@@ -497,6 +575,28 @@ async function main(): Promise<void> {
   console.log('    Hybrid bge-small (turn):                                   R@5 = 96.2%')
   console.log('  NOTE: gbrain indexes at CHUNK granularity — these turn-granularity')
   console.log('        numbers are NOT directly comparable. Re-run with --granularity chunk.')
+
+  // Run manifest — the citable artifact (issue #7). Full methodology block plus
+  // aggregate stats; checkpoints stay per-question.
+  const now = new Date()
+  const stamp = now.toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')
+  const runId = `${opts.mode}-${opts.granularity}-${stamp}`
+  const manifest = validateManifest({
+    run_id: runId,
+    generated_at: now.toISOString(),
+    methodology,
+    methodology_hash: methHash,
+    stats: {
+      overall: toCategoryStat('OVERALL', overall),
+      per_category: [...cats.keys()].sort().map(c => toCategoryStat(c, cats.get(c)!)),
+    },
+  })
+  const manifestDir = path.join('results', runId)
+  fs.mkdirSync(manifestDir, { recursive: true })
+  const manifestPath = path.join(manifestDir, 'manifest.json')
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+  console.log()
+  console.log(`Manifest: ${manifestPath}`)
 }
 
 // Only run the benchmark when this file is executed directly (not when it is
