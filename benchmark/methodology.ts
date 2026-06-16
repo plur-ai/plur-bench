@@ -37,7 +37,9 @@ export const ProtocolBlock = z.object({
 
 export const SystemBlock = z.object({
   name: z.string(),
-  mode: z.enum(['bm25', 'hybrid', 'rerank']),
+  // bm25/hybrid/rerank are retrieval modes; full-context/no-memory are the
+  // honest control baselines (#11) that do no retrieval.
+  mode: z.enum(['bm25', 'hybrid', 'rerank', 'full-context', 'no-memory']),
   embedder: z.string().nullable(),
   reranker: z.string().nullable(),
   vendored_core_ref: z.string().nullable(),
@@ -83,9 +85,11 @@ export type Methodology = z.infer<typeof MethodologySchema>
 export const CategoryStat = z.object({
   category: z.string(),
   n: z.number().int().nonnegative(),
-  r_at_1: z.number(),
-  r_at_5: z.number(),
-  r_at_10: z.number(),
+  // null for control modes (full-context / no-memory): they do no retrieval,
+  // so Recall@K is not applicable — distinct from a measured 0%. #11
+  r_at_1: z.number().nullable(),
+  r_at_5: z.number().nullable(),
+  r_at_10: z.number().nullable(),
   avg_latency_ms: z.number(),
 })
 export type CategoryStat = z.infer<typeof CategoryStat>
