@@ -6,38 +6,45 @@ Runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — 
 
 ---
 
-## What we already measured (2026-06-03 on a MacBook)
+## Headline result (LongMemEval-S, N=500, chunk granularity)
 
-| Stack | R@5 | R@1 | R@10 | Notes |
+Measured with this harness using PLUR's vendored production retrieval code, at
+**chunk granularity** — the only setting comparable to gbrain (see
+[Granularity](#granularity--the-comparability-lever)).
+
+| Stack | R@1 | R@5 | R@10 | Notes |
 |---|---|---|---|---|
-| **PLUR BM25 alone** | **93.2%** | 82.8% | 97.2% | airgapped, 47ms/query — no embedder, no API |
-| **PLUR hybrid (bge-small + RRF)** | **96.2%** | 89.4% | 97.8% | local 384d embedder, 35s/query CPU |
-| **PLUR hybrid + bge-reranker** | TBD (running) | TBD | TBD | local cross-encoder, ~3 min/query CPU |
-| gbrain published (BM25 baseline) | 19.8% | — | — | their reported ablation; methodology unclear |
-| gbrain published (full hybrid + text-embedding-3-large) | **97.6%** | — | — | the headline number to beat |
+| PLUR BM25 alone (airgapped) | — | 92.2% | — | no embedder, no API |
+| PLUR hybrid + bge-reranker (airgapped) | — | **97.6%** | — | local cross-encoder |
+| PLUR hybrid, openai-3-large (control) | 89.2% | 97.0% | 98.8% | gbrain's embedder + unit |
+| gbrain published (vector / hybrid) | — | 97.4% / 97.6% | — | the published reference |
 
-**Headline**: PLUR's airgapped BM25 lands within **4.4 pp R@5** of gbrain's full hybrid stack. PLUR hybrid with a free 384d local embedder lands within **1.4 pp**. We expect the reranker to close the remaining gap.
+**PLUR matches the best published open retrieval result on LongMemEval.** The
+harness was validated against gbrain's number (#4): run under gbrain's embedder
+and unit, PLUR reproduces **97.0% R@5** vs their 97.4–97.6% — within 1 pp.
 
-> **⚠ Comparability caveat (2026-06-09).** The rows above are measured at **turn
-> granularity** (one search unit per chat message). gbrain measures at **chunk
-> granularity** (one ~300-word slice per session). That difference alone explains
-> why our BM25 reads 93.2% where gbrain's reads 19.8% — finer units make the
-> "a unit from the right session is in the top-5" target much easier to hit, and
-> it inflates **every** tier, not just BM25. **So these numbers are NOT yet
-> apples-to-apples with gbrain.** Re-run with `--granularity chunk` for a fair
-> comparison — see [Granularity](#granularity--the-comparability-lever) below and
-> issues #3 (the fix) / #4 (validating it).
+> These are **Recall@K** (retrieval) figures: the fraction of questions whose
+> ground-truth evidence lands in the top-K. That is *not* the same axis as the
+> end-to-end answer-accuracy numbers other systems headline (mem0/Mastra ~94–95%);
+> the two are not directly comparable. An LLM-judge accuracy tier is tracked in #10.
 
-Per-category from the hybrid run reveals where vector retrieval matters:
+> **Why chunk granularity.** Earlier turn-granularity numbers (BM25 93.2%, hybrid
+> 96.2%) are *not* comparable to gbrain — finer units make "a unit from the right
+> session is in the top-5" easier to hit. gbrain indexes one ~300-word chunk per
+> session; matching that (#3) was the prerequisite for any honest comparison, and
+> the harness equivalence was then validated (#4). Always publish chunk-granularity
+> numbers against gbrain.
 
-| Category | BM25 R@5 | Hybrid R@5 | Δ |
-|---|---|---|---|
-| single-session-assistant | 100.0% | 100.0% | 0 |
-| **single-session-preference** | 70.0% | **93.3%** | **+23.3** ← biggest lift |
-| single-session-user | 92.9% | 98.6% | +5.7 |
-| temporal-reasoning | 88.0% | 92.5% | +4.5 |
-| knowledge-update | 97.4% | 97.4% | 0 |
-| multi-session | 98.5% | 97.0% | -1.5 (noise) |
+Per-category, from the validated openai-3-large control run (hybrid, chunk):
+
+| Category | N | R@1 | R@5 | R@10 |
+|---|---|---|---|---|
+| knowledge-update | 78 | 96.2% | 98.7% | 100.0% |
+| multi-session | 133 | 93.2% | 97.7% | 99.2% |
+| single-session-assistant | 56 | 100.0% | 100.0% | 100.0% |
+| single-session-preference | 30 | 63.3% | 93.3% | 96.7% |
+| single-session-user | 70 | 88.6% | 98.6% | 100.0% |
+| temporal-reasoning | 133 | 82.7% | 94.0% | 97.0% |
 
 ---
 
