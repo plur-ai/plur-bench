@@ -417,6 +417,33 @@ gpt-4o-mini at top-30 (the two alone shift ~25 pp); (3) **our fixed answer model
 vs mem0's. The point of Lane B is that *our* row is reproducible and its protocol
 is fully declared in the manifest — the published numbers are not.
 
+### Adapter coverage (#17)
+
+| Adapter | `--adapter` | Type | Infra | Enable |
+|---|---|---|---|---|
+| PLUR | `plur` (default) | local | none | always |
+| mem0 OSS | `mem0` | local | none | `pip install mem0ai` |
+| Graphiti | `graphiti` | local | Neo4j | `pip install graphiti-core` + `docker compose --profile graphiti up neo4j` |
+| Letta | `letta` | local (agentic) | Letta server | `pip install letta` + `docker compose --profile letta up letta` |
+| LangMem | `langmem` | local | none | `pip install langmem langgraph` |
+| Memobase | `memobase` | local | Memobase server | `pip install memobase` + `docker compose --profile memobase up memobase` |
+| Zep Cloud | `zep-cloud` | **hosted** | — | set `ZEP_API_KEY` (flagged `locally_reproducible:false`) |
+| Supermemory | `supermemory` | **hosted** | — | set `SUPERMEMORY_API_KEY` (flagged `locally_reproducible:false`) |
+
+Each ships a committed `benchmark/adapters/<name>/config.yaml` (role mapping,
+timestamp field, search parallelism — all explicit, the Zep↔mem0 dispute
+standard) whose hash is recorded in the manifest. Local adapters need their
+Python package (and, where noted, a docker-compose service); absent it, the run
+fails with the subprocess's stderr surfaced. **Hosted adapters are disabled by
+default** — `getExternalAdapter` throws unless the API key is set — and never
+required by tests or CI. The infra services are opt-in docker-compose profiles
+(`graphiti`, `letta`, `memobase`); none is needed for PLUR, mem0, or CI.
+
+> The external server shims (`benchmark/adapters/<name>/server.py`) follow each
+> vendor's documented API; confirm the mapping against the installed release on
+> the first real run. They are gated and never executed in CI — the JSON-RPC
+> transport is covered offline by a Node mock.
+
 ---
 
 ## Granularity — the comparability lever

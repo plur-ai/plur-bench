@@ -64,5 +64,40 @@ services:
     ports:
       - "5432:5432"
 
+  # --- Lane B adapter infra (#17). Each is opt-in via its profile; none is
+  # needed for PLUR, mem0, or CI. ---
+
+  # Graphiti (Zep's OSS core) needs a Neo4j graph DB.
+  neo4j:
+    profiles: ["graphiti"]
+    image: neo4j:5
+    container_name: plur-bench-neo4j
+    environment:
+      NEO4J_AUTH: neo4j/plur-bench
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j-data:/data
+
+  # Letta agent server.
+  letta:
+    profiles: ["letta"]
+    image: letta/letta:latest
+    container_name: plur-bench-letta
+    ports:
+      - "8283:8283"
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+
+  # Memobase server.
+  memobase:
+    profiles: ["memobase"]
+    image: ghcr.io/memodb-io/memobase:latest
+    container_name: plur-bench-memobase
+    ports:
+      - "8019:8019"
+
 volumes:
   postgres-data:
+  neo4j-data:
