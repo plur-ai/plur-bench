@@ -1,0 +1,31 @@
+[
+  {
+    "sample_id": "conv-1",
+    "conversation": {
+      "speaker_a": "Caroline",
+      "speaker_b": "Melanie",
+      "session_1_date_time": "1:56 pm on 8 May, 2023",
+      "session_1": [
+        {"speaker": "Caroline", "dia_id": "D1:1", "text": "I just adopted a dog, a Labrador named Biscuit."},
+        {"speaker": "Melanie", "dia_id": "D1:2", "text": "That is wonderful, Labradors are so friendly."}
+      ],
+      "session_2_date_time": "9:10 am on 2 June, 2023",
+      "session_2": [
+        {"speaker": "Melanie", "dia_id": "D2:1", "text": "I started a new job in Lisbon last week."},
+        {"speaker": "Caroline", "dia_id": "D2:2", "text": "Congratulations on the move to Lisbon."}
+      ],
+      "session_3_date_time": "6:30 pm on 14 July, 2023",
+      "session_3": [
+        {"speaker": "Caroline", "dia_id": "D3:1", "text": "Biscuit and I ran our first 5k together this morning."},
+        {"speaker": "Melanie", "dia_id": "D3:2", "text": "Amazing, the dog must love running."}
+      ]
+    },
+    "qa": [
+      {"question": "What did Caroline name her dog?", "answer": "Biscuit", "evidence": ["D1:1"], "category": 4},
+      {"question": "Which city did Melanie move to for her new job?", "answer": "Lisbon", "evidence": ["D2:1"], "category": 4},
+      {"question": "What activity did Caroline and her dog do together in July?", "answer": "ran a 5k", "evidence": ["D3:1"], "category": 1},
+      {"question": "How many months passed between adopting the dog and the 5k run?", "answer": "about two months", "evidence": ["D1:1", "D3:1"], "category": 2},
+      {"question": "What is the capital of France?", "answer": "unanswerable", "evidence": [], "category": 5}
+    ]
+  }
+]

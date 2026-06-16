@@ -18,6 +18,7 @@ Retrieval recall and end-to-end accuracy are **different axes** and are listed i
 | supermemory | accuracy | 85.9% | — | [src](https://github.com/supermemoryai/memorybench) |
 | zep | accuracy | 71.2% | gpt-4o | [src](https://www.getzep.com) ⚠ unverified |
 | mem0 (paper) | locomo_j | 66.9 J | gpt-4o-mini | [src](https://arxiv.org/abs/2504.19413) |
+| zep (LOCOMO, disputed) | locomo_j | 75.1 J | gpt-4o-mini | [src](https://arxiv.org/abs/2504.19413) ⚠ unverified |
 | mem0 (2026) | accuracy | 94.4% | gpt-4o | [src](https://github.com/mem0ai/mem0) ⚠ unverified |
 | letta (filesystem agent) | accuracy | 74.0% | gpt-4o-mini | [src](https://www.letta.com) ⚠ unverified |
 | mastra | accuracy | 95.0% | — | [src](https://mastra.ai) ⚠ unverified |

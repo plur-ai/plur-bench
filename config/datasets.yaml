@@ -28,6 +28,23 @@ datasets:
     repo_type: dataset
     file: data/longmemeval_s.json        # path within the HuggingFace repo
     local: corpus/longmemeval_s.json     # where the harness reads it
+    format: longmemeval
     sha256: ""                           # UNPINNED — record after first verified download (see header)
     license: "research use; cite Wu et al. 2024 (arXiv:2410.10813) — see dataset card"
     n_questions: 500
+
+  # LOCOMO (#12) — 10 multi-session conversations, ~2,000 QAs, 5 categories.
+  # The number mem0's paper (arXiv:2504.19413) evaluated on. CC BY-NC 4.0 on the
+  # mc10 HF variant — do NOT vendor the data; fetch it yourself and pin the sha.
+  # LOCOMO is the most-disputed dataset in the space: the same system scores very
+  # differently across harnesses (see published-numbers.yaml zep-locomo caveats).
+  locomo:
+    name: LOCOMO-10
+    source: hf:snap-research/locomo
+    repo_type: dataset
+    file: locomo10.json
+    local: corpus/locomo10.json
+    format: locomo
+    sha256: ""                           # UNPINNED — record on first verified download
+    license: "CC BY-NC 4.0 (non-commercial) on the mc10 release — do not vendor; non-commercial use only"
+    n_questions: 2000
