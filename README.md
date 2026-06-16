@@ -107,6 +107,7 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 | **Protocol** | per-question: each question gets its own isolated corpus (only its haystack) | This is what gbrain, mem0, Letta all use. **Combined-corpus protocol is dramatically harder and not what the LongMemEval paper specifies.** |
 | **Scoring** | canonical_doc: a retrieved unit from `answer_session_ids` must be in top-K | Same hit definition gbrain uses (session-membership). |
 | **Granularity** | what a "unit" is — `--granularity turn\|chunk\|session` | **The lever that makes scores comparable.** gbrain = chunk. Default `turn` is *not* comparable. See below. |
+| **Session dedup** | `--dedup-sessions` collapses top-K to distinct sessions before scoring | Matches gbrain's best-per-page; off by default. See [Session dedup](#session-dedup--exact-best-per-page-parity). |
 | **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
 
 ---
@@ -143,6 +144,40 @@ results directory without overwriting each other.
 
 ---
 
+## Session dedup — exact best-per-page parity
+
+Granularity matches the *ingestion* unit; this matches the *scoring* unit. At
+chunk granularity a single long session can occupy several of the top-K slots,
+so a raw top-5 might cover only 2–3 *distinct* sessions. gbrain dedups to the
+best chunk per page (its `best_per_page` CTE) **before** applying the limit, so
+its top-K always represents K distinct sessions. Without dedup, plur-bench's
+R@K is therefore slightly *conservative* relative to gbrain.
+
+`--dedup-sessions` collapses the ranked results to the highest-ranked unit per
+session before scoring, restoring exact protocol parity:
+
+```bash
+pnpm bm25:chunk:dedup     # or: pnpm hybrid:chunk:dedup / pnpm rerank:chunk:dedup
+# equivalently:
+npx tsx benchmark/per-question.ts --mode hybrid --granularity chunk --dedup-sessions \
+  --checkpoint-dir results/hybrid-chunk-dedup-cp
+```
+
+Properties (see `benchmark/dedup.test.ts`):
+
+- **Default off** — existing checkpointed runs stay reproducible.
+- **`hit_1` is unchanged** — the top-ranked session is never moved.
+- **`hit_5` / `hit_10` can only rise** — dedup never hides a session, so the
+  number is `>=` the non-dedup number; it removes a downward bias, it does not
+  flatter PLUR beyond gbrain's own rule.
+- **No-op at `session` granularity** (units are already one per session); the
+  effect is largest at `chunk`.
+
+Checkpoints are namespaced by both granularity and dedup, so dedup and non-dedup
+runs can share a results directory without overwriting each other.
+
+---
+
 ## Repository structure
 
 ```
@@ -175,10 +210,12 @@ plur-bench/
 
 ## Checkpoint resume — how it works
 
-`--checkpoint-dir <path>` is the key flag. Each completed question writes `<dir>/<question_id>.json`:
+`--checkpoint-dir <path>` is the key flag. Each completed question writes
+`<dir>/<question_id>[.<granularity>][.dedup].json` (the `turn`, non-dedup run
+keeps the legacy `<question_id>.json` name):
 
 ```json
-{"question_id":"e47becba","category":"single-session-user","mode":"rerank","hit_1":true,"hit_5":true,"hit_10":true,"latency_ms":195234}
+{"question_id":"e47becba","category":"single-session-user","mode":"rerank","granularity":"chunk","dedup_sessions":true,"hit_1":true,"hit_5":true,"hit_10":true,"latency_ms":195234}
 ```
 
 On startup the harness loads existing checkpoints into the running stats, then skips any question with a matching checkpoint. This means:

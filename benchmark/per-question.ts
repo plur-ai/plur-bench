@@ -79,12 +79,19 @@ interface RunOptions {
   limit?: number
   topK: number
   checkpointDir?: string
+  // When true, collapse the ranked results to the highest-ranked unit per
+  // session before scoring, so the top-K always represents K *distinct*
+  // sessions — matching gbrain's best-per-page CTE. Default off so existing
+  // checkpointed runs stay reproducible. Only meaningful at chunk/turn
+  // granularity (a no-op at session granularity, where units are already
+  // one-per-session). See issue #6.
+  dedupSessions: boolean
 }
 
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i] as RunOptions['mode']
@@ -93,6 +100,7 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--limit' && argv[i + 1]) opts.limit = parseInt(argv[++i], 10)
     else if (a === '--top-k' && argv[i + 1]) opts.topK = parseInt(argv[++i], 10)
     else if (a === '--checkpoint-dir' && argv[i + 1]) opts.checkpointDir = argv[++i]
+    else if (a === '--dedup-sessions') opts.dedupSessions = true
   }
   if (!['turn', 'chunk', 'session'].includes(opts.granularity)) {
     console.error(`[fatal] --granularity must be turn|chunk|session, got '${opts.granularity}'`)
@@ -192,24 +200,69 @@ export function buildEngrams(
   return { engrams, engramSession }
 }
 
-/** Checkpoint filename for a question, kept separate per granularity so runs
- *  at different granularities don't overwrite each other. 'turn' keeps the
- *  original `<id>.json` name for backward compatibility. */
-function checkpointName(questionId: string, granularity: Granularity): string {
-  return granularity === 'turn' ? `${questionId}.json` : `${questionId}.${granularity}.json`
+/**
+ * Collapse a rank-ordered list of session numbers to the highest-ranked unit
+ * per session, preserving rank order (keep first occurrence). This is gbrain's
+ * best-per-page dedup: after it, the top-K covers K *distinct* sessions, so a
+ * single long session can no longer occupy several top-K slots.
+ *
+ * hit_1 is invariant under this transform (the top-ranked unit's session is
+ * unchanged); only hit_5 / hit_10 can move, and only upward.
+ *
+ * Exported for unit testing.
+ */
+export function dedupeSessions(sessions: number[]): number[] {
+  const seen = new Set<number>()
+  const out: number[] = []
+  for (const s of sessions) {
+    if (seen.has(s)) continue
+    seen.add(s)
+    out.push(s)
+  }
+  return out
 }
 
-/** True if a checkpoint file belongs to the granularity we're currently running. */
-function checkpointMatches(fname: string, granularity: Granularity): boolean {
-  if (granularity === 'turn') {
-    return fname.endsWith('.json') && !fname.endsWith('.chunk.json') && !fname.endsWith('.session.json')
-  }
-  return fname.endsWith(`.${granularity}.json`)
+/** The variant tokens that namespace a checkpoint file, in filename order:
+ *  `<question_id>[.<granularity>][.dedup].json`. 'turn' contributes no token,
+ *  keeping the original `<id>.json` name for backward compatibility. */
+function variantSuffix(granularity: Granularity, dedupSessions: boolean): string {
+  const parts: string[] = []
+  if (granularity !== 'turn') parts.push(granularity)
+  if (dedupSessions) parts.push('dedup')
+  return parts.length ? '.' + parts.join('.') : ''
+}
+
+/** Checkpoint filename for a question. Kept separate per granularity AND per
+ *  dedup setting so runs with different scoring don't overwrite each other.
+ *  Exported for unit testing. */
+export function checkpointName(questionId: string, granularity: Granularity, dedupSessions: boolean): string {
+  return `${questionId}${variantSuffix(granularity, dedupSessions)}.json`
+}
+
+/** Recover the (granularity, dedup) variant a checkpoint file was written under,
+ *  by peeling tokens in reverse filename order (.json, then .dedup, then the
+ *  granularity token). Returns null for non-checkpoint files. */
+function fileVariant(fname: string): { granularity: Granularity; dedupSessions: boolean } | null {
+  if (!fname.endsWith('.json')) return null
+  let base = fname.slice(0, -'.json'.length)
+  let dedupSessions = false
+  if (base.endsWith('.dedup')) { dedupSessions = true; base = base.slice(0, -'.dedup'.length) }
+  let granularity: Granularity = 'turn'
+  if (base.endsWith('.chunk')) granularity = 'chunk'
+  else if (base.endsWith('.session')) granularity = 'session'
+  return { granularity, dedupSessions }
+}
+
+/** True if a checkpoint file belongs to the run we're currently performing.
+ *  Exported for unit testing. */
+export function checkpointMatches(fname: string, granularity: Granularity, dedupSessions: boolean): boolean {
+  const v = fileVariant(fname)
+  return v !== null && v.granularity === granularity && v.dedupSessions === dedupSessions
 }
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2))
-  console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
+  console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} top_k=${opts.topK} limit=${opts.limit ?? 'all'}`)
   console.log(`[setup] corpus=${opts.corpusPath}`)
   if (!fs.existsSync(opts.corpusPath)) {
     console.error(`[fatal] corpus not found at ${opts.corpusPath}`)
@@ -239,7 +292,7 @@ async function main(): Promise<void> {
 
   if (opts.checkpointDir) {
     fs.mkdirSync(opts.checkpointDir, { recursive: true })
-    const existing = fs.readdirSync(opts.checkpointDir).filter(f => checkpointMatches(f, opts.granularity))
+    const existing = fs.readdirSync(opts.checkpointDir).filter(f => checkpointMatches(f, opts.granularity, opts.dedupSessions))
     if (existing.length > 0) {
       console.log(`[resume] loading ${existing.length} existing checkpoints from ${opts.checkpointDir}`)
       for (const fname of existing) {
@@ -266,7 +319,7 @@ async function main(): Promise<void> {
     const q = questions[qi]
 
     if (opts.checkpointDir) {
-      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity))
+      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity, opts.dedupSessions))
       if (fs.existsSync(cp)) continue
     }
 
@@ -315,7 +368,10 @@ async function main(): Promise<void> {
     for (let i = 0; i < engrams.length; i++) {
       idToSession.set(engrams[i].id, engramSession[i])
     }
-    const sessions = results.map(r => idToSession.get(r.id) ?? -1)
+    const rankedSessions = results.map(r => idToSession.get(r.id) ?? -1)
+    // With --dedup-sessions, score over distinct sessions (gbrain best-per-page):
+    // the top-K then covers K distinct sessions rather than possibly-repeated chunks.
+    const sessions = opts.dedupSessions ? dedupeSessions(rankedSessions) : rankedSessions
     const hit_1 = sessions.length > 0 && canonical.has(sessions[0])
     const hit_5 = sessions.slice(0, 5).some(s => canonical.has(s))
     const hit_10 = sessions.slice(0, 10).some(s => canonical.has(s))
@@ -334,7 +390,7 @@ async function main(): Promise<void> {
     overall.total_latency_ms += lat_ms
 
     if (opts.checkpointDir) {
-      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity))
+      const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity, opts.dedupSessions))
       const cpTmp = cp + '.tmp'
       fs.writeFileSync(
         cpTmp,
@@ -343,6 +399,7 @@ async function main(): Promise<void> {
           category: q.question_type,
           mode: opts.mode,
           granularity: opts.granularity,
+          dedup_sessions: opts.dedupSessions,
           hit_1, hit_5, hit_10, latency_ms: lat_ms,
         }, null, 0) + '\n',
       )
@@ -362,8 +419,11 @@ async function main(): Promise<void> {
   }
 
   console.log()
-  console.log(`Per-question protocol — mode=${opts.mode} granularity=${opts.granularity}`)
+  console.log(`Per-question protocol — mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions}`)
   console.log(`Scoring: canonical_doc (any top-K unit from a LongMemEval answer_session)`)
+  if (opts.dedupSessions) {
+    console.log(`         + session dedup: top-K collapsed to distinct sessions (gbrain best-per-page parity)`)
+  }
   if (opts.granularity !== 'chunk') {
     console.log(`NOTE: granularity=${opts.granularity}. For a fair gbrain comparison, use --granularity chunk.`)
   }
