@@ -238,6 +238,27 @@ OPENAI_API_KEY=sk-… pnpm hybrid --scoring llm_judge --runs 10
   re-judges, a smaller dir is transparently upgraded. The manifest carries
   `accuracy` (mean ± SD, per-run) and `cost` (tokens in/out).
 
+### Control baselines
+
+Two honest control rows the field tends to omit (both `--scoring llm_judge` only):
+
+| `--mode` | The answer model sees | Establishes |
+|---|---|---|
+| `full-context` | the **entire haystack**, no retrieval | the ceiling — on LOCOMO this beats mem0's own system (72.9 vs 68.4 J) |
+| `no-memory` | the **question only** | the floor — what the model already knows without any history |
+
+```bash
+PLUR_JUDGE=mock pnpm full-context   # or pnpm no-memory
+```
+
+- They do **no retrieval**, so Recall@K is `null` in the manifest (not `0%` — it
+  is not applicable). Accuracy is the figure; **token cost** is the point:
+  full-context sends ~115k tokens/question on LongMemEval-S, PLUR retrieves a few
+  hundred. That efficiency gap is the headline these controls exist to expose.
+- Manifests carry `system.name = "control:full-context" | "control:no-memory"`
+  so the comparison report (#8) renders them as reference rows in every
+  LLM-judge table.
+
 ---
 
 ## Granularity — the comparability lever
