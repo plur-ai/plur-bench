@@ -296,6 +296,49 @@ PLUR_JUDGE=mock pnpm full-context   # or pnpm no-memory
 
 ---
 
+## LOCOMO & the mem0-paper preset
+
+LOCOMO lets PLUR be compared to mem0's paper numbers (LOCOMO J = 66.88 base /
+68.44 graph, arXiv:2504.19413). It is the most-cited **and** most-disputed
+dataset in the space — we run it with its flaws documented, not avoided.
+
+```bash
+# fetch locomo10.json yourself (CC BY-NC — see below), then:
+PLUR_JUDGE=mock pnpm bm25 --corpus locomo --preset mem0-paper --scoring llm_judge
+```
+
+- **`--format locomo`** converts LOCOMO into the per-question shape: each
+  conversation's sessions become the haystack; a question's `evidence` dia-ids
+  (`D<session>:<turn>`) become its `answer_session_ids`. That one mapping makes
+  **both** scoring tiers work unchanged — `canonical_doc` R@K scores
+  evidence-session membership, `llm_judge` answers from the retrieved turns.
+- **`--preset mem0-paper`** pins the comparability-critical choices: `llm_judge`
+  scoring, `--runs 10`, `--top-k 30`, judge + answer model `gpt-4o-mini`,
+  category-5 (adversarial) excluded, and `comparability.target =
+  mem0-paper-locomo`. Explicit flags still override; env still wins for models.
+- **`--corpus locomo`** resolves to the `locomo` entry in `config/datasets.yaml`
+  (path + format). Use `--corpus <path> --format locomo` for an arbitrary file.
+- The adapter records its **speaker/role + dia-id mapping** in the manifest's
+  `system.adapter_config` — this is the exact point where mem0's run of Zep was
+  disputed, so it must be auditable.
+
+**Caveats (documented, not hidden):**
+- **License:** the mc10 LOCOMO release is **CC BY-NC 4.0** (non-commercial). It
+  is **not vendored** here — fetch it yourself; the sha is unpinned until you do.
+- **Full-context is mandatory in any LOCOMO table:** conversations are 16k–26k
+  tokens, so they fit a modern context window and the full-context control tends
+  to *beat* memory systems. Always include `--mode full-context`.
+- **The dispute:** Zep's LOCOMO J has been reported as 58.4 / 66.0 / 75.1 / 84
+  depending on the harness — root-caused to adapter errors (speaker/role mapping,
+  timestamps in text vs `created_at`, sequential vs parallel search). Never cite
+  a single Zep LOCOMO number without naming the harness. Recorded as
+  `zep-locomo-disputed` in `config/published-numbers.yaml`.
+
+> Schema note: the adapter follows the `snap-research/locomo` `locomo10.json`
+> field layout; confirm the mapping against the release on the first real run.
+
+---
+
 ## Granularity — the comparability lever
 
 How a conversation is sliced into search units decides what the numbers *mean*.
