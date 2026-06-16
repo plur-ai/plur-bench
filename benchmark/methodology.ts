@@ -47,6 +47,8 @@ export const SystemBlock = z.object({
 export const ScoringBlock = z.object({
   metric: z.string(),
   judge_model: z.string().nullable(),
+  // Answer-generation model for llm_judge scoring (null for canonical_doc). #10
+  answer_model: z.string().nullable().default(null),
   judge_prompt_sha256: z.string().nullable(),
   runs: z.number().int().positive(),
 })
@@ -88,6 +90,20 @@ export const CategoryStat = z.object({
 })
 export type CategoryStat = z.infer<typeof CategoryStat>
 
+export const AccuracyBlock = z.object({
+  mean: z.number(),
+  sd: z.number(),
+  runs: z.number().int().positive(),
+  per_run: z.array(z.number()),
+})
+export type AccuracyBlock = z.infer<typeof AccuracyBlock>
+
+export const CostBlock = z.object({
+  tokens_in: z.number().int().nonnegative(),
+  tokens_out: z.number().int().nonnegative(),
+})
+export type CostBlock = z.infer<typeof CostBlock>
+
 export const ManifestSchema = z.object({
   run_id: z.string(),
   generated_at: z.string(),
@@ -97,6 +113,9 @@ export const ManifestSchema = z.object({
     overall: CategoryStat,
     per_category: z.array(CategoryStat),
   }),
+  // Present only for llm_judge runs; null for canonical_doc. #10
+  accuracy: AccuracyBlock.nullable().default(null),
+  cost: CostBlock.nullable().default(null),
 })
 export type Manifest = z.infer<typeof ManifestSchema>
 
@@ -164,6 +183,7 @@ export function methodologyFingerprint(m: Methodology): Record<string, unknown> 
     scoring: {
       metric: m.scoring.metric,
       judge_model: m.scoring.judge_model,
+      answer_model: m.scoring.answer_model,
       judge_prompt_sha256: m.scoring.judge_prompt_sha256,
     },
   }

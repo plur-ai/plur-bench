@@ -42,6 +42,16 @@ import {
   validateManifest,
   type CategoryStat,
 } from './methodology.js'
+import {
+  resolveJudgeName,
+  resolveJudgeModel,
+  resolveAnswerModel,
+  getJudge,
+  getAnswerGenerator,
+  type Judge,
+  type AnswerGenerator,
+} from '../src/plur-core/judges/index.js'
+import { loadJudgePrompt, renderJudgePrompt, judgeQuestion, aggregateRuns } from './judge-scoring.js'
 
 /**
  * How each conversation is sliced into search units. This is the lever that
@@ -95,12 +105,18 @@ interface RunOptions {
   // granularity (a no-op at session granularity, where units are already
   // one-per-session). See issue #6.
   dedupSessions: boolean
+  // Scoring mode. 'canonical_doc' (default) = retrieval R@K, free, no network.
+  // 'llm_judge' = generate an answer from the top-K context and have a judge
+  // model rule it correct/incorrect, reported as accuracy ± SD over --runs. #10
+  scoring: 'canonical_doc' | 'llm_judge'
+  // Number of gen+judge passes for llm_judge accuracy ± SD (paper-parity 10).
+  runs: number
 }
 
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3 }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i] as RunOptions['mode']
@@ -110,9 +126,19 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--top-k' && argv[i + 1]) opts.topK = parseInt(argv[++i], 10)
     else if (a === '--checkpoint-dir' && argv[i + 1]) opts.checkpointDir = argv[++i]
     else if (a === '--dedup-sessions') opts.dedupSessions = true
+    else if (a === '--scoring' && argv[i + 1]) opts.scoring = argv[++i] as RunOptions['scoring']
+    else if (a === '--runs' && argv[i + 1]) opts.runs = parseInt(argv[++i], 10)
   }
   if (!['turn', 'chunk', 'session'].includes(opts.granularity)) {
     console.error(`[fatal] --granularity must be turn|chunk|session, got '${opts.granularity}'`)
+    process.exit(1)
+  }
+  if (!['canonical_doc', 'llm_judge'].includes(opts.scoring)) {
+    console.error(`[fatal] --scoring must be canonical_doc|llm_judge, got '${opts.scoring}'`)
+    process.exit(1)
+  }
+  if (!Number.isInteger(opts.runs) || opts.runs < 1) {
+    console.error(`[fatal] --runs must be a positive integer, got '${opts.runs}'`)
     process.exit(1)
   }
   return opts
@@ -344,6 +370,29 @@ async function main(): Promise<void> {
     reranker = getReranker(rerankerName)
   }
 
+  // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
+  // unless the offline mock judge is selected.
+  let judge: Judge | null = null
+  let answerGen: AnswerGenerator | null = null
+  let judgePromptSha: string | null = null
+  let judgeModel: string | null = null
+  let answerModel: string | null = null
+  if (opts.scoring === 'llm_judge') {
+    const judgeName = resolveJudgeName()
+    if (judgeName === 'openai' && !process.env.OPENAI_API_KEY?.trim()) {
+      console.error('[fatal] --scoring llm_judge with PLUR_JUDGE=openai requires OPENAI_API_KEY.')
+      console.error('        Set it, run PLUR_JUDGE=mock for an offline pass, or use --scoring canonical_doc.')
+      process.exit(1)
+    }
+    const prompt = loadJudgePrompt()
+    judgePromptSha = prompt.sha256
+    judgeModel = judgeName === 'mock' ? 'mock-judge' : resolveJudgeModel()
+    answerModel = judgeName === 'mock' ? 'mock-answer' : resolveAnswerModel()
+    judge = getJudge(judgeName, (q, g, p) => renderJudgePrompt(prompt.template, q, g, p), judgeModel)
+    answerGen = getAnswerGenerator(judgeName, answerModel)
+    console.log(`[setup] scoring=llm_judge judge=${judgeName} judge_model=${judgeModel} answer_model=${answerModel} runs=${opts.runs} prompt_sha=${judgePromptSha.slice(0, 12)}`)
+  }
+
   // Methodology block — the audit record for this run (issue #7). The compact
   // hash is stamped into each checkpoint so a mixed-protocol results dir is
   // detected on resume; the full block is written to the run manifest.
@@ -368,12 +417,9 @@ async function main(): Promise<void> {
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
       adapter_config: {},
     },
-    scoring: {
-      metric: 'canonical_doc_r@k',
-      judge_model: null, // arrives with #10
-      judge_prompt_sha256: null,
-      runs: 1,
-    },
+    scoring: opts.scoring === 'llm_judge'
+      ? { metric: 'llm_judge_accuracy', judge_model: judgeModel, answer_model: answerModel, judge_prompt_sha256: judgePromptSha, runs: opts.runs }
+      : { metric: 'canonical_doc_r@k', judge_model: null, answer_model: null, judge_prompt_sha256: null, runs: 1 },
     environment: collectEnvironment({
       repoRoot: path.join(__dirname, '..'),
       lockfilePath: path.join(__dirname, '../pnpm-lock.yaml'),
@@ -384,7 +430,20 @@ async function main(): Promise<void> {
 
   const cats = new Map<string, Stats>()
   const overall = emptyStats()
+  // llm_judge accumulators: correct-count per run across questions, plus tokens.
+  const judgeRunHits = new Array<number>(opts.runs).fill(0)
+  let judgeN = 0
+  let tokensIn = 0
+  let tokensOut = 0
   const startWall = Date.now()
+
+  // A checkpoint counts as complete for THIS run only if it carries the judge
+  // verdicts this scoring mode needs (canonical_doc needs none; llm_judge needs
+  // one verdict per run). Incomplete checkpoints are ignored and recomputed, so
+  // a dir from a smaller --runs is transparently upgraded.
+  const checkpointComplete = (r: { judge_correct?: unknown }): boolean =>
+    opts.scoring === 'canonical_doc' ||
+    (Array.isArray(r.judge_correct) && r.judge_correct.length === opts.runs)
 
   if (opts.checkpointDir) {
     fs.mkdirSync(opts.checkpointDir, { recursive: true })
@@ -406,6 +465,9 @@ async function main(): Promise<void> {
             console.warn(`[warn] checkpoint ${fname} predates methodology stamping; cannot verify its protocol matches this run.`)
             warnedLegacy = true
           }
+          // Ignore checkpoints that lack this run's judge verdicts — they get
+          // recomputed and overwritten, so we must not pre-load their stats.
+          if (!checkpointComplete(r)) continue
           const stats = cats.get(r.category) ?? emptyStats()
           stats.n++
           stats.hit1 += r.hit_1 ? 1 : 0
@@ -418,6 +480,12 @@ async function main(): Promise<void> {
           overall.hit5 += r.hit_5 ? 1 : 0
           overall.hit10 += r.hit_10 ? 1 : 0
           overall.total_latency_ms += r.latency_ms
+          if (opts.scoring === 'llm_judge' && Array.isArray(r.judge_correct)) {
+            judgeN++
+            r.judge_correct.forEach((c: boolean, ri: number) => { if (c) judgeRunHits[ri]++ })
+            tokensIn += r.judge_tokens_in ?? 0
+            tokensOut += r.judge_tokens_out ?? 0
+          }
         } catch { /* corrupt checkpoint, will redo */ }
       }
     }
@@ -428,7 +496,11 @@ async function main(): Promise<void> {
 
     if (opts.checkpointDir) {
       const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity, opts.dedupSessions))
-      if (fs.existsSync(cp)) continue
+      if (fs.existsSync(cp)) {
+        try {
+          if (checkpointComplete(JSON.parse(fs.readFileSync(cp, 'utf8')))) continue
+        } catch { /* unreadable — fall through and recompute */ }
+      }
     }
 
     const { engrams, engramSession } = buildEngrams(q, opts.granularity)
@@ -497,6 +569,29 @@ async function main(): Promise<void> {
     overall.hit10 += hit_10 ? 1 : 0
     overall.total_latency_ms += lat_ms
 
+    // llm_judge: generate an answer from the top-K context and judge it, `runs`
+    // times, for accuracy ± SD (#10). Verdicts are checkpointed so the run is
+    // resumable and re-judgeable.
+    let judgeFields: Record<string, unknown> = {}
+    if (opts.scoring === 'llm_judge') {
+      const contextUnits = results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
+      const gold = String(q.answer)
+      const judgeCorrect: boolean[] = []
+      let qTokIn = 0
+      let qTokOut = 0
+      for (let r = 0; r < opts.runs; r++) {
+        const jr = await judgeQuestion({ question: q.question, gold, contextUnits, answerGen: answerGen!, judge: judge! })
+        judgeCorrect.push(jr.correct)
+        qTokIn += jr.tokens_in
+        qTokOut += jr.tokens_out
+      }
+      judgeN++
+      judgeCorrect.forEach((c, ri) => { if (c) judgeRunHits[ri]++ })
+      tokensIn += qTokIn
+      tokensOut += qTokOut
+      judgeFields = { judge_correct: judgeCorrect, judge_tokens_in: qTokIn, judge_tokens_out: qTokOut }
+    }
+
     if (opts.checkpointDir) {
       const cp = path.join(opts.checkpointDir, checkpointName(q.question_id, opts.granularity, opts.dedupSessions))
       const cpTmp = cp + '.tmp'
@@ -511,6 +606,7 @@ async function main(): Promise<void> {
           granularity: opts.granularity,
           dedup_sessions: opts.dedupSessions,
           hit_1, hit_5, hit_10, latency_ms: lat_ms,
+          ...judgeFields,
         }, null, 0) + '\n',
       )
       fs.renameSync(cpTmp, cp)
@@ -529,8 +625,8 @@ async function main(): Promise<void> {
   }
 
   console.log()
-  console.log(`Per-question protocol — mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions}`)
-  console.log(`Scoring: canonical_doc (any top-K unit from a LongMemEval answer_session)`)
+  console.log(`Per-question protocol — mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} scoring=${opts.scoring}`)
+  console.log(`Retrieval scoring: canonical_doc (any top-K unit from a LongMemEval answer_session)`)
   if (opts.dedupSessions) {
     console.log(`         + session dedup: top-K collapsed to distinct sessions (gbrain best-per-page parity)`)
   }
@@ -576,6 +672,18 @@ async function main(): Promise<void> {
   console.log('  NOTE: gbrain indexes at CHUNK granularity — these turn-granularity')
   console.log('        numbers are NOT directly comparable. Re-run with --granularity chunk.')
 
+  // llm_judge accuracy ± SD over runs (#10).
+  let accuracy: ReturnType<typeof aggregateRuns> | null = null
+  let cost: { tokens_in: number; tokens_out: number } | null = null
+  if (opts.scoring === 'llm_judge') {
+    accuracy = aggregateRuns(judgeRunHits.map(h => (judgeN ? h / judgeN : 0)))
+    cost = { tokens_in: tokensIn, tokens_out: tokensOut }
+    console.log()
+    console.log(`LLM-judge accuracy (n=${judgeN}, runs=${opts.runs}, judge=${judgeModel}, answer=${answerModel}):`)
+    console.log(`  mean=${(accuracy.mean * 100).toFixed(1)}% ± ${(accuracy.sd * 100).toFixed(1)}pp   per-run=[${accuracy.per_run.map(x => (x * 100).toFixed(1)).join(', ')}]`)
+    console.log(`  tokens in=${tokensIn} out=${tokensOut}`)
+  }
+
   // Run manifest — the citable artifact (issue #7). Full methodology block plus
   // aggregate stats; checkpoints stay per-question.
   const now = new Date()
@@ -590,6 +698,8 @@ async function main(): Promise<void> {
       overall: toCategoryStat('OVERALL', overall),
       per_category: [...cats.keys()].sort().map(c => toCategoryStat(c, cats.get(c)!)),
     },
+    accuracy,
+    cost,
   })
   const manifestDir = path.join('results', runId)
   fs.mkdirSync(manifestDir, { recursive: true })
