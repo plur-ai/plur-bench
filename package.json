@@ -14,6 +14,9 @@
     "bm25:chunk": "tsx benchmark/per-question.ts --mode bm25 --granularity chunk --checkpoint-dir results/bm25-chunk-cp",
     "hybrid:chunk": "tsx benchmark/per-question.ts --mode hybrid --granularity chunk --checkpoint-dir results/hybrid-chunk-cp",
     "rerank:chunk": "tsx benchmark/per-question.ts --mode rerank --granularity chunk --checkpoint-dir results/rerank-chunk-cp",
+    "bm25:chunk:dedup": "tsx benchmark/per-question.ts --mode bm25 --granularity chunk --dedup-sessions --checkpoint-dir results/bm25-chunk-dedup-cp",
+    "hybrid:chunk:dedup": "tsx benchmark/per-question.ts --mode hybrid --granularity chunk --dedup-sessions --checkpoint-dir results/hybrid-chunk-dedup-cp",
+    "rerank:chunk:dedup": "tsx benchmark/per-question.ts --mode rerank --granularity chunk --dedup-sessions --checkpoint-dir results/rerank-chunk-dedup-cp",
     "matrix": "tsx scripts/run-matrix.ts --matrix config/matrix.yaml --corpus corpus/longmemeval_s.json --results-dir results",
     "analyze": "python3 scripts/analyze.py results"
   },
