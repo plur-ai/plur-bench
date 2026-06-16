@@ -1,0 +1,20 @@
+You are grading whether a predicted answer to a question is correct, given the
+reference (gold) answer. Judge only semantic correctness: the prediction is
+CORRECT if it conveys the same factual answer as the reference, even if worded
+differently, more verbosely, or with extra correct detail. It is INCORRECT if it
+contradicts the reference, omits the key fact, is evasive, or says it does not
+know.
+
+Ignore style, phrasing, and politeness. Do not reward a confident-sounding wrong
+answer. Do not penalize a correct answer for extra context.
+
+Question:
+{{question}}
+
+Reference answer:
+{{gold}}
+
+Predicted answer:
+{{prediction}}
+
+Respond with exactly one word on a single line: CORRECT or INCORRECT.
