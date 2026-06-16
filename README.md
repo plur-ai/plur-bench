@@ -89,19 +89,29 @@ Regenerate with `pnpm report` (reads run manifests + `config/published-numbers.y
 git clone https://github.com/plur-ai/plur-bench
 cd plur-bench
 pnpm install
-cp .env.example .env                            # fill in OPENAI_API_KEY if running openai-3-large
-./scripts/fetch-corpus.sh                       # ~260 MB LongMemEval-S
-caffeinate -i -s pnpm bm25                      # ~25s for all 500 questions
-caffeinate -i -s pnpm hybrid                    # ~5 hours CPU (bge-small embedding)
-caffeinate -i -s pnpm rerank                    # ~3 days CPU — recommend A100
+cp .env.example .env                            # OPENAI_API_KEY for openai-3-large + llm_judge
+./scripts/fetch-corpus.sh                       # ~260 MB LongMemEval-S (verifies sha256)
+
+# Retrieval (R@K) at CHUNK granularity — the only setting comparable to gbrain:
+caffeinate -i -s pnpm bm25:chunk                # ~25s for all 500 questions
+caffeinate -i -s pnpm hybrid:chunk              # ~5 hours CPU (bge-small embedding)
+caffeinate -i -s pnpm rerank:chunk              # ~3 days CPU — recommend A100
+
+pnpm report                                     # regenerate the comparison table
 ```
 
-Or in batches:
+End-to-end accuracy (LLM-judge) and controls — see [Scoring modes](#scoring-modes--retrieval-vs-end-to-end-accuracy):
 
 ```bash
-caffeinate -i -s pnpm rerank-batch-50           # first 50 questions; checkpoints persist
-# stop at any time; resume with the same command — done questions are skipped
-caffeinate -i -s pnpm rerank-batch-50           # restart picks up where you left off
+PLUR_JUDGE=mock pnpm bm25:chunk --scoring llm_judge   # offline dry-run, no key
+OPENAI_API_KEY=… pnpm rerank:chunk --scoring llm_judge --runs 10
+pnpm full-context   # control ceiling   ·   pnpm no-memory   # control floor
+```
+
+Batched / resumable (checkpoints persist; stop and re-run the same command):
+
+```bash
+caffeinate -i -s pnpm rerank:chunk --limit 50   # first 50; resume by re-running
 ```
 
 Or Docker:
@@ -115,29 +125,29 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 
 ## Prompt to paste into Claude Code / Codex (research-machine workflow)
 
-> I'm on the PLUR research machine running benchmarks. The repo is plur-bench. The harness is `benchmark/per-question.ts`. We've already measured:
-> - BM25 alone: R@5 = 93.2% (47ms/query)
-> - Hybrid (bge-small + RRF): R@5 = 96.2% (35s/query CPU)
->
-> The remaining run is the **reranker** (PLUR hybrid + bge-reranker-v2-m3 on full 500 questions). On CPU this is ~3 days; on this A100 it should be ~3-5h with `onnxruntime-node-cuda`.
+> I'm on the PLUR research machine running benchmarks. The repo is plur-bench; the harness is `benchmark/per-question.ts`. The harness is feature-complete — the remaining work is producing the definitive numbers on this box (A100 + `OPENAI_API_KEY`). **Always run at `--granularity chunk`** (the only setting comparable to gbrain; harness equivalence is validated, ~97% R@5).
 >
 > Please:
-> 1. Verify the corpus is at `corpus/longmemeval_s.json`. If not, run `./scripts/fetch-corpus.sh`.
-> 2. Confirm GPU is visible: `nvidia-smi` should show the A100.
-> 3. Run the rerank benchmark with checkpoints:
+> 1. Corpus: run `./scripts/fetch-corpus.sh`; it verifies the sha256. If `config/datasets.yaml` shows the dataset UNPINNED, record the printed digest there and re-run (issue #23).
+> 2. GPU: confirm `nvidia-smi` shows the A100 and `PLUR_ONNX_PROVIDER=cuda` loads.
+> 3. Retrieval (R@K), chunk granularity, with checkpoints:
 >    ```
->    PLUR_ONNX_PROVIDER=cuda PLUR_DISABLE_REACTIVATION=1 \
->      pnpm rerank
+>    pnpm bm25:chunk
+>    pnpm hybrid:chunk
+>    PLUR_ONNX_PROVIDER=cuda PLUR_DISABLE_REACTIVATION=1 pnpm rerank:chunk
+>    PLUR_EMBEDDER=openai-3-large PLUR_OPENAI_3_LARGE_DIM=1536 pnpm rerank:chunk   # headline stack
+>    pnpm bm25:chunk:dedup / hybrid:chunk:dedup / rerank:chunk:dedup               # gbrain best-per-page parity (#21)
 >    ```
-> 4. Each completed question writes a JSON checkpoint to `results/rerank-cp/`. If the run is interrupted or the machine reboots, restart the same command — done questions are skipped.
-> 5. When all 500 questions are done, the final summary table will print. Post the table here.
-> 6. Cross-check that the per-category R@5 deltas vs hybrid baseline make sense: reranker should give the biggest lift on `single-session-preference` and `temporal-reasoning` (those still have room to grow).
+> 4. End-to-end accuracy (vs mem0/Zep/Letta/Mastra), `OPENAI_API_KEY` set:
+>    ```
+>    pnpm rerank:chunk --scoring llm_judge --runs 10
+>    pnpm full-context   # control ceiling (mandatory)   ·   pnpm no-memory   # control floor
+>    pnpm bm25 --corpus locomo --preset mem0-paper --scoring llm_judge          # vs mem0 paper (#27)
+>    ```
+> 5. Each question writes a checkpoint; runs resume by re-running the same command. Each run also writes `results/<run-id>/manifest.json` (full methodology + accuracy/cost).
+> 6. Run `pnpm report` to regenerate the comparison table from the manifests + `config/published-numbers.yaml`, and post the table. Keep R@K and accuracy in separate columns — they are different axes.
 >
-> Reference targets:
-> - gbrain published (BM25-only):           R@5 = 19.8%   (their methodology unclear)
-> - gbrain published (hybrid + 3-large):    R@5 = 97.6%   ← the number to match
-> - PLUR BM25-only (this harness):          R@5 = 93.2%
-> - PLUR hybrid bge-small (this harness):   R@5 = 96.2%
+> Reference (chunk granularity, validated): gbrain hybrid R@5 = 97.6%; PLUR `openai-3-large` control R@5 = 97.0% (within 1pp). gbrain's "BM25 19.8%" is mislabelled Postgres FTS — not a real BM25 baseline.
 
 ---
 
