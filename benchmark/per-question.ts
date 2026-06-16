@@ -95,7 +95,8 @@ type RetrievalMode = 'bm25' | 'hybrid' | 'rerank'
 type ControlMode = 'full-context' | 'no-memory'
 type Mode = RetrievalMode | ControlMode
 const MODES: Mode[] = ['bm25', 'hybrid', 'rerank', 'full-context', 'no-memory']
-const isControlMode = (m: Mode): m is ControlMode => m === 'full-context' || m === 'no-memory'
+/** True for the no-retrieval control baselines (full-context / no-memory). #11 */
+export const isControlMode = (m: string): m is ControlMode => m === 'full-context' || m === 'no-memory'
 
 interface RunOptions {
   mode: Mode
@@ -158,7 +159,7 @@ function parseArgs(argv: string[]): RunOptions {
   return opts
 }
 
-interface Stats {
+export interface Stats {
   n: number
   hit1: number
   hit5: number
@@ -343,8 +344,9 @@ function reportCorpusIntegrity(corpusPath: string): { sha256: string; dataset: D
 }
 
 /** One category's aggregate stats as a manifest CategoryStat (rates in [0,1]).
- *  When hasRetrieval is false (control modes) R@K is null — not applicable. */
-function toCategoryStat(category: string, s: Stats, hasRetrieval: boolean): CategoryStat {
+ *  When hasRetrieval is false (control modes) R@K is null — not applicable.
+ *  Exported for unit testing. */
+export function toCategoryStat(category: string, s: Stats, hasRetrieval: boolean): CategoryStat {
   return {
     category,
     n: s.n,
