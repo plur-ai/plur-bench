@@ -102,6 +102,35 @@ test('validateManifest rejects a manifest missing stats', () => {
   assert.throws(() => validateManifest({ run_id: 'x', generated_at: 'y', methodology: m, methodology_hash: 'h' }))
 })
 
+test('methodologyHash changes when the answer model changes (#10)', () => {
+  const a = methodologyHash(buildMethodology(baseInput))
+  const b = methodologyHash(buildMethodology({
+    ...baseInput,
+    scoring: { ...baseInput.scoring, answer_model: 'gpt-4o-mini' },
+  }))
+  assert.notEqual(a, b)
+})
+
+test('manifest accepts optional accuracy + cost (llm_judge); defaults null otherwise', () => {
+  const m = buildMethodology({ ...baseInput, scoring: { ...baseInput.scoring, metric: 'llm_judge_accuracy', answer_model: 'gpt-4o-mini' } })
+  const base = {
+    run_id: 'bm25-chunk-20260616-120000',
+    generated_at: '2026-06-16T12:00:00.000Z',
+    methodology: m,
+    methodology_hash: methodologyHash(m),
+    stats: { overall: { category: 'OVERALL', n: 10, r_at_1: 0.5, r_at_5: 0.8, r_at_10: 0.9, avg_latency_ms: 12 }, per_category: [] },
+  }
+  assert.equal(validateManifest(base).accuracy, null) // omitted -> default null
+  assert.equal(validateManifest(base).cost, null)
+  const withJudge = validateManifest({
+    ...base,
+    accuracy: { mean: 0.9, sd: 0.05, runs: 3, per_run: [0.85, 0.9, 0.95] },
+    cost: { tokens_in: 1200, tokens_out: 340 },
+  })
+  assert.equal(withJudge.accuracy?.runs, 3)
+  assert.equal(withJudge.cost?.tokens_in, 1200)
+})
+
 test('collectEnvironment returns a schema-shaped block on this host', () => {
   const env = collectEnvironment()
   assert.equal(typeof env.node, 'string')
