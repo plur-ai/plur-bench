@@ -29,7 +29,7 @@ datasets:
     file: data/longmemeval_s.json        # path within the HuggingFace repo
     local: corpus/longmemeval_s.json     # where the harness reads it
     format: longmemeval
-    sha256: ""                           # UNPINNED — record after first verified download (see header)
+    sha256: "08d8dad4be43ee2049a22ff5674eb86725d0ce5ff434cde2627e5e8e7e117894"
     license: "research use; cite Wu et al. 2024 (arXiv:2410.10813) — see dataset card"
     n_questions: 500
 
