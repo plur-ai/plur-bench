@@ -18,6 +18,8 @@ Memory quality is not one number. plur-bench keeps three distinct axes in separa
 
 Retrieval recall and end-to-end answer accuracy are themselves different axes (separate tables below). The editability and agent-task axes answer what recall cannot: whether the memory's **design** — correctability, decay, injection — changes outcomes. Each axis ships an offline path (`*:test` / `*:smoke` / `*:demo`, no API key) and a real path that runs on a configured box.
 
+> **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
+
 ---
 
 ## Headline result (LongMemEval-S, N=500, chunk granularity)
