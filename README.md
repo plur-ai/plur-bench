@@ -4,6 +4,8 @@ Reproducible benchmark harness for [PLUR.ai](https://plur.ai) memory engine.
 
 Runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — the same protocol gbrain, mem0, Letta, and the LongMemEval paper use. Sleep- and crash-resistant via per-question JSON checkpoints. Designed for an A100 research host but runs on any CPU with patience.
 
+> **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
+
 ---
 
 ## Headline result (LongMemEval-S, N=500, chunk granularity)
