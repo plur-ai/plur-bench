@@ -146,6 +146,11 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 >    ```
 > 5. Each question writes a checkpoint; runs resume by re-running the same command. Each run also writes `results/<run-id>/manifest.json` (full methodology + accuracy/cost).
 > 6. Run `pnpm report` to regenerate the comparison table from the manifests + `config/published-numbers.yaml`, and post the table. Keep R@K and accuracy in separate columns — they are different axes.
+> 7. Significance + equivalence (the H1 gate): the per-question arms are PAIRED on question_id, so a bare ladder of point estimates is not a verdict. Run `pnpm stats compare` between adjacent arms to get the McNemar exact p, per-arm Wilson 95% CIs, and the TOST equivalence verdict:
+>    ```
+>    pnpm stats compare results/hybrid-chunk-cp results/rerank-chunk-cp   # is the reranker's lift significant?
+>    pnpm stats compare results/bm25-chunk-cp   results/hybrid-chunk-cp   # is dense > sparse significant?
+>    ```
 >
 > Reference (chunk granularity, validated): gbrain hybrid R@5 = 97.6%; PLUR `openai-3-large` control R@5 = 97.0% (within 1pp). gbrain's "BM25 19.8%" is mislabelled Postgres FTS — not a real BM25 baseline.
 
@@ -161,6 +166,41 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 | **Granularity** | what a "unit" is — `--granularity turn\|chunk\|session` | **The lever that makes scores comparable.** gbrain = chunk. Default `turn` is *not* comparable. See below. |
 | **Session dedup** | `--dedup-sessions` collapses top-K to distinct sessions before scoring | Matches gbrain's best-per-page; off by default. See [Session dedup](#session-dedup--exact-best-per-page-parity). |
 | **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
+
+---
+
+## Significance & equivalence (the H1 gate)
+
+A ladder of point estimates (`BM25 → +dense → +reranker`) is **not** a verdict.
+The arms are measured on the *same questions*, so they are **paired** — the right
+tests are paired ones. `scripts/paired_stats.py` (`pnpm stats`) reads two arms'
+per-question checkpoint dirs, joins on `question_id`, and reports:
+
+- **McNemar exact test** (two-sided binomial on the discordant pairs) — is the
+  difference between two arms significant? At our operating point (~97% R@5 on
+  N=500) the discordant counts are tiny, so a 0.6pp reranker "lift" is almost
+  certainly **not significant**.
+- **Wilson 95% CIs** per arm — the honest uncertainty band on each recall.
+- **TOST equivalence** (default margin ±2pp) — the test that actually backs the
+  public claim. "Local parity with the cloud frontier" is an *equivalence* claim,
+  and equivalence has to be tested directly, not inferred from a non-significant
+  difference. TOST asks: is the paired difference provably **inside** ±2pp?
+
+```
+pnpm stats compare results/hybrid-chunk-cp results/rerank-chunk-cp
+pnpm stats:test     # known-answer unit tests for the estimators
+```
+
+**Retrieval R@K is deterministic** (fixed embeddings, deterministic BM25/RRF/
+reranker), so there is **no seed variance** on the retrieval axis — the binomial
+Wilson CI *is* the uncertainty, and re-running gives the identical number. Cross-
+seed SD (`pnpm stats seeds ...`) is meaningful only on the **accuracy axis**
+(`--scoring llm_judge`, sampled answer generation), never on R@K. Don't report a
+"±SD over seeds" on a recall number — it is structurally 0.
+
+This is the defensible framing the numbers support: **dense embedding is the
+workhorse; hybrid and the reranker are at statistical parity with it on this
+benchmark, fully local.** Never "we beat the frontier."
 
 ---
 
