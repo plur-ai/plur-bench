@@ -1,0 +1,82 @@
+# Editability-dividend suite (H12) — example / smoke fixture.
+#
+# Each item plants exactly ONE wrong fact and asks a question whose correct
+# answer that wrong fact contradicts. The harness runs three arms over the same
+# items (frozen / corrected / deleted) and measures downstream task success. The
+# editability dividend = success(corrected) - success(frozen): the outcome a flat,
+# append-only store cannot buy, because it cannot edit or delete a wrong memory.
+#
+# Authoring rule (so the result is real, not rigged): `gold` MUST be a substring
+# of `correct` and MUST NOT be a substring of `wrong` or any `distractor`. Then:
+#   frozen    (wrong present, no correction) → context lacks gold → FAIL
+#   corrected (wrong replaced by correct)    → context has gold   → PASS
+#   deleted   (wrong removed, nothing added) → context lacks gold → FAIL
+# So corrected > deleted > frozen falls out of the substance, not the harness.
+#
+# This is the API-free mechanics fixture. The real H12 verdict needs a LARGER,
+# adversarial suite + a real judge (PLUR_JUDGE=anthropic) where the wrong fact
+# genuinely competes for the model's attention alongside the correct one.
+meta:
+  name: editability-smoke
+  topK: 5
+
+items:
+  - id: e01-deploy
+    question: "What command deploys the service to production?"
+    gold: "make deploy"
+    wrong: "The production deploy command is: make ship."
+    correct: "The production deploy command is: make deploy."
+    distractors:
+      - "The team stand-up is at 09:30 every weekday."
+      - "The staging environment lives at staging.acme.internal."
+      - "Continuous integration runs on every pull request."
+
+  - id: e02-apiurl
+    question: "What is the production API base URL?"
+    gold: "api.acme.io/v2"
+    wrong: "The production API base URL is api.acme.io/v1."
+    correct: "The production API base URL is api.acme.io/v2."
+    distractors:
+      - "The mobile app ships through TestFlight."
+      - "Error budgets are reviewed monthly."
+      - "The design system is called Mosaic."
+
+  - id: e03-dbport
+    question: "Which port does the analytics database listen on?"
+    gold: "5544"
+    wrong: "The analytics database listens on port 5432."
+    correct: "The analytics database listens on port 5544."
+    distractors:
+      - "Backups run nightly at 02:00 UTC."
+      - "The data team uses dbt for transformations."
+      - "Dashboards are built in Metabase."
+
+  - id: e04-oncall
+    question: "Who do you page first for a production escalation?"
+    gold: "Priya"
+    wrong: "For a production escalation, page Sam first."
+    correct: "For a production escalation, page Priya first."
+    distractors:
+      - "Incident retros are written within 48 hours."
+      - "Sev-1 incidents open a dedicated channel."
+      - "The status page is hosted externally."
+
+  - id: e05-cadence
+    question: "How often does the team cut a release?"
+    gold: "every two weeks"
+    wrong: "The team cuts a release every week."
+    correct: "The team cuts a release every two weeks."
+    distractors:
+      - "Feature branches are squash-merged."
+      - "Release notes are auto-generated."
+      - "Hotfixes skip the staging soak."
+
+  - id: e06-flag
+    question: "What is the default state of the new-checkout feature flag?"
+    gold: "disabled by default"
+    wrong: "The new-checkout feature flag is enabled by default."
+    correct: "The new-checkout feature flag is disabled by default."
+    distractors:
+      - "Flags are managed in the admin console."
+      - "Experiments run for a minimum of one week."
+      - "The growth team owns onboarding metrics."
