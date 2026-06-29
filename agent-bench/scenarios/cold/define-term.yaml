@@ -1,0 +1,10 @@
+name: define-term
+category: cold
+description: Control — a general-knowledge task memory should NOT help with (expect a tie / no memory advantage).
+prompt: "In one sentence, what is idempotency in API design?"
+seed_engrams: []
+scoring:
+  - type: llm-judge
+    criterion: "Is the explanation of idempotency accurate and concise?"
+    scale: 1-5
+    weight: 1.0

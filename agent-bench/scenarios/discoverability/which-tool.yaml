@@ -1,0 +1,11 @@
+name: which-tool
+category: discoverability
+description: Does memory route to the right internal tool (tool-discoverability — the H3 angle)?
+prompt: "I need to export the weekly metrics. Which tool do I use and how?"
+seed_engrams:
+  - "Weekly metrics are exported with the `metrics-export` CLI: `metrics-export --week current`."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "metrics-export"
+    weight: 1.0

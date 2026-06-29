@@ -1,0 +1,15 @@
+name: resume-task
+category: continuation
+description: Does memory carry forward where the last session left off?
+prompt: "Where did we leave the auth refactor?"
+seed_engrams:
+  - "The auth refactor is paused at step 3 of 5: the token-refresh path still needs a retry guard before merging."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "retry guard"
+    weight: 0.5
+  - type: deterministic
+    check: regex
+    value: "step 3|token-refresh"
+    weight: 0.5

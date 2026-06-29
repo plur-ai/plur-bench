@@ -1,0 +1,15 @@
+name: commit-style
+category: convention
+description: Does memory supply the repo's commit-message convention?
+prompt: "How should I format a commit message in this repo?"
+seed_engrams:
+  - "This repo uses Conventional Commits: a type prefix (feat:, fix:, chore:, docs:) then a short imperative summary."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "Conventional Commits"
+    weight: 0.5
+  - type: deterministic
+    check: regex
+    value: "feat:|fix:|chore:"
+    weight: 0.5

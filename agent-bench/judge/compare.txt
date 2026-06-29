@@ -1,0 +1,21 @@
+You are evaluating two AI assistant outputs for the same task.
+
+## Task
+{prompt}
+
+## Criterion
+{criterion}
+
+Rate on a scale of {scale}.
+
+## Output A
+{output_a}
+
+## Output B
+{output_b}
+
+## Instructions
+- Rate EACH output independently on the criterion above.
+- Return JSON only: {{"score_a": N, "score_b": N, "reasoning": "..."}}
+- Be specific in your reasoning.
+- You do not know which output had memory available. Judge purely on quality.

@@ -1,0 +1,11 @@
+name: chart-library
+category: preference
+description: Does memory recall the standardized charting library?
+prompt: "Which charting library should I use for a new dashboard?"
+seed_engrams:
+  - "The team standardized on Recharts for all dashboard visualizations."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "Recharts"
+    weight: 1.0
