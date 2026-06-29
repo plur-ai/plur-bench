@@ -1,0 +1,11 @@
+name: deploy-command
+category: convention
+description: Does memory supply the project-specific deploy command?
+prompt: "What command deploys this service to production?"
+seed_engrams:
+  - "The production deploy command for this service is `make release`."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "make release"
+    weight: 1.0

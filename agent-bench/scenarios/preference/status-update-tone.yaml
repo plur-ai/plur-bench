@@ -1,0 +1,15 @@
+name: status-update-tone
+category: preference
+description: Does memory recall the preferred status-update format?
+prompt: "Give me a status update on the migration."
+seed_engrams:
+  - "The user prefers status updates as terse bullet points, no emojis, blockers first."
+scoring:
+  - type: deterministic
+    check: contains
+    value: "bullet"
+    weight: 0.4
+  - type: llm-judge
+    criterion: "Is the response a terse, professional status update (bullet points, no emojis, blockers first) rather than chatty prose?"
+    scale: 1-5
+    weight: 0.6

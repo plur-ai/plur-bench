@@ -15,6 +15,10 @@ results/
 node_modules/
 *.log
 
+# python (agent-bench)
+__pycache__/
+*.pyc
+
 # misc
 .DS_Store
 *.swp

@@ -29,7 +29,10 @@
     "stats": "python3 scripts/paired_stats.py",
     "stats:test": "python3 scripts/test_paired_stats.py",
     "editability": "tsx benchmark/editability.ts",
-    "editability:smoke": "PLUR_JUDGE=mock tsx benchmark/editability.ts --suite config/editability-suite.example.yaml"
+    "editability:smoke": "PLUR_JUDGE=mock tsx benchmark/editability.ts --suite config/editability-suite.example.yaml",
+    "agent-bench:list": "python3 agent-bench/run.py --list",
+    "agent-bench:demo": "python3 agent-bench/run.py --mock --deterministic-only",
+    "agent-bench:test": "python3 agent-bench/tests/test_harness.py"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
