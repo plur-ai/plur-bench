@@ -1,8 +1,22 @@
 # plur-bench
 
-Reproducible benchmark harness for [PLUR.ai](https://plur.ai) memory engine.
+Reproducible benchmarks for the [PLUR.ai](https://plur.ai) memory engine, across **three axes of memory quality** (see below). Apache-2.0, fully local, keyless CI.
 
-Runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — the same protocol gbrain, mem0, Letta, and the LongMemEval paper use. Sleep- and crash-resistant via per-question JSON checkpoints. Designed for an A100 research host but runs on any CPU with patience.
+The retrieval track runs **per-question canonical-doc-scored** benchmarks on real LongMemEval-S — the same protocol gbrain, mem0, Letta, and the LongMemEval paper use — sleep- and crash-resistant via per-question JSON checkpoints. Designed for an A100 research host but runs on any CPU with patience.
+
+---
+
+## What this measures — three axes
+
+Memory quality is not one number. plur-bench keeps three distinct axes in separate tables and never conflates them:
+
+| Axis | The question it answers | Where | Status | Try it offline |
+|---|---|---|---|---|
+| **Retrieval recall** | Is the right evidence retrieved? (R@K on LongMemEval-S) | `benchmark/per-question.ts` | **97.6% R@5**, parity-with-frontier; paired verdict via `pnpm stats` (McNemar/Wilson/TOST) | `pnpm stats:test` |
+| **Editability dividend (H12)** | Does being able to **correct or delete** a memory improve downstream outcomes? (the thing a flat, frozen store can't buy) | `benchmark/editability.ts` · [EDITABILITY.md](benchmark/EDITABILITY.md) | harness + smoke green; adversarial run pending | `pnpm editability:smoke` |
+| **Agent-task A/B** | Does memory change what the agent **does**, not just what it retrieves? (with vs without PLUR) | [`agent-bench/`](agent-bench/README.md) | harness + smoke green; real win-rate pending | `pnpm agent-bench:demo` |
+
+Retrieval recall and end-to-end answer accuracy are themselves different axes (separate tables below). The editability and agent-task axes answer what recall cannot: whether the memory's **design** — correctability, decay, injection — changes outcomes. Each axis ships an offline path (`*:test` / `*:smoke` / `*:demo`, no API key) and a real path that runs on a configured box.
 
 ---
 
