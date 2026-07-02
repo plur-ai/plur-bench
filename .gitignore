@@ -26,3 +26,9 @@ __pycache__/
 # historical baselines imported from the plur monorepo (issue plur#336) —
 # referenced by published numbers (CLAUDE.md, docs); archival, not per-run output
 !results/monorepo/
+
+# fixtures moved from the plur monorepo (issue plur#336) — canonical home of the
+# monorepo harness fixtures (benchmark/data/ there is gitignored). The monorepo
+# harness resolves these via $PLUR_BENCH_REPO/corpus/monorepo/ (default: sibling
+# checkout). Committed, unlike the fetched-at-setup corpora above.
+!corpus/monorepo/
