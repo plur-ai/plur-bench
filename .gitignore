@@ -5,7 +5,7 @@ corpus/longmemeval-s.yaml
 corpus/longmemeval-s-smoke.yaml
 
 # results are per-run output, not committed
-results/
+results/*
 !results/.gitkeep
 
 # env contains secrets
@@ -22,3 +22,7 @@ __pycache__/
 # misc
 .DS_Store
 *.swp
+
+# historical baselines imported from the plur monorepo (issue plur#336) —
+# referenced by published numbers (CLAUDE.md, docs); archival, not per-run output
+!results/monorepo/
