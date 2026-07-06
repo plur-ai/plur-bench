@@ -22,6 +22,13 @@ class Scenario:
     # statement. The baseline arm never sees these. Keep them SYNTHETIC in any
     # public suite — never real personal conventions/preferences.
     seed_engrams: list[str] = field(default_factory=list)
+    # The raw source a memoryless agent would be handed to answer the task by
+    # brute force (the `full_context` arm, DEV-2 / issue #42): a document,
+    # history, or file the gold answer can be read out of. Measuring the token
+    # cost of injecting THIS vs. retrieving the seed engrams is the token-economics
+    # result. If absent, the full-context arm falls back to the seed engrams
+    # themselves (a conservative source that understates the saving).
+    full_context_source: Optional[str] = None
 
 
 def load_scenario(path: str) -> Scenario:
@@ -34,6 +41,7 @@ def load_scenario(path: str) -> Scenario:
         prompt=data["prompt"],
         scoring=data["scoring"],
         seed_engrams=data.get("seed_engrams", []) or [],
+        full_context_source=data.get("full_context_source"),
     )
 
 

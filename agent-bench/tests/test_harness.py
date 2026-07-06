@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Offline smoke test for plur agent-bench — run: python3 tests/test_harness.py
 
-Validates MECHANICS with the MockRunner: scenarios load, the with-memory arm
-sees the seeded engrams while baseline does not, memory-dependent scenarios are
-won by memory, and the cold control is a tie. No claude / PLUR / API key. The
-real win-rate is a separate run with PlurClaudeRunner on a configured box.
+Validates MECHANICS with the MockRunner: scenarios load, the memory arm sees the
+seeded engrams while baseline does not, memory-dependent scenarios are won by
+memory, the cold control is a tie, token accounting is populated, and the
+full-context arm costs more tokens than memory at matched answer quality (the
+token-economics mechanic, #42). No claude / PLUR / API key. The real numbers are
+a separate run with PlurClaudeRunner on a configured box.
 """
 import os
 import sys
@@ -15,6 +17,7 @@ sys.path.insert(0, ROOT)
 from lib.scenario import load_all_scenarios
 from lib.runner import MockRunner
 from lib.harness import run_scenario
+from lib.pricing import cost_usd
 
 failures = 0
 
@@ -32,16 +35,26 @@ scenarios = load_all_scenarios(SCEN)
 runner = MockRunner()
 
 print("scenario loading:")
-check("loads >=7 scenarios", len(scenarios) >= 7, f"got {len(scenarios)}")
+check("loads >=10 scenarios", len(scenarios) >= 10, f"got {len(scenarios)}")
 cats = {s.category for s in scenarios}
 check("covers multiple categories", len(cats) >= 4, str(cats))
+check("some scenarios carry a full_context_source",
+      sum(1 for s in scenarios if s.full_context_source) >= 3,
+      str(sum(1 for s in scenarios if s.full_context_source)))
 
 print("MockRunner separates memory from baseline:")
 deploy = next(s for s in scenarios if s.name == "deploy-command")
-mem = runner.run(deploy.prompt, True, deploy.seed_engrams)
-base = runner.run(deploy.prompt, False, deploy.seed_engrams)
+mem = runner.run(deploy.prompt, "memory", deploy.seed_engrams)
+base = runner.run(deploy.prompt, "baseline", deploy.seed_engrams)
 check("memory arm surfaces the gold", "make release" in mem.output)
 check("baseline arm lacks the gold", "make release" not in base.output)
+
+print("token accounting is populated:")
+check("memory usage has input tokens", mem.usage.get("input_tokens", 0) > 0, str(mem.usage))
+check("memory usage has output tokens", mem.usage.get("output_tokens", 0) > 0, str(mem.usage))
+check("cost computed for a known model", (cost_usd(mem.usage, "claude-sonnet-4-6") or 0) > 0)
+check("unknown model returns None cost (never silent $0)",
+      cost_usd(mem.usage, "some-unpriced-model") is None)
 
 print("run_scenario (deterministic-only):")
 r = run_scenario(deploy, runner, bench_root=ROOT, deterministic_only=True)
@@ -60,6 +73,19 @@ print("cold control behaves as a no-advantage tie:")
 cold = next(s for s in scenarios if s.category == "cold")
 rc = run_scenario(cold, runner, bench_root=ROOT, deterministic_only=True)
 check("cold control is a tie", rc.winner == "tie", rc.winner)
+
+print("token economics — full-context arm costs more than memory at matched quality:")
+fc_scen = next(s for s in scenarios if s.full_context_source)
+rf = run_scenario(fc_scen, runner, bench_root=ROOT, deterministic_only=True,
+                  include_full_context=True)
+check("full-context arm ran", rf.full_context_usage is not None)
+check("memory reduces context vs full-context", (rf.context_reduction_pct or 0) > 0,
+      str(rf.context_reduction_pct))
+check("the saving is at matched answer quality", rf.quality_matched is True,
+      f"fc={rf.full_context_score} mem_det={rf.memory_det_score}")
+check("full-context input tokens exceed memory input tokens",
+      rf.full_context_usage["input_tokens"] > rf.memory_usage["input_tokens"],
+      f"fc={rf.full_context_usage['input_tokens']} mem={rf.memory_usage['input_tokens']}")
 
 print()
 if failures:

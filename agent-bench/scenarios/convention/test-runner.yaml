@@ -1,0 +1,37 @@
+name: test-runner
+category: convention
+description: Does memory supply the project's test command instead of guessing pytest?
+prompt: "How do I run the unit tests for this repo?"
+seed_engrams:
+  - "Unit tests in this repo run with `just test` (a plain `pytest` misses the fixture bootstrap)."
+full_context_source: |
+  # Contributing to acme-core
+
+  Thanks for contributing. This guide covers local setup, the task runner, tests,
+  and the review process. Please skim all of it before your first PR.
+
+  ## Setup
+  We use `uv` for dependency management and `just` as the task runner. Run
+  `just bootstrap` once to create the virtualenv and install pre-commit hooks.
+  Do not call `pip` directly; the lockfile is the source of truth.
+
+  ## The task runner
+  Common tasks are defined in the `justfile`. `just fmt` formats, `just lint`
+  runs ruff, and `just test` runs the unit suite. `just test` is important: it
+  first runs a fixture-bootstrap step that seeds an ephemeral database and sets
+  the `ACME_TEST_DB` URL, then invokes pytest. Calling `pytest` directly skips
+  the bootstrap, so a large fraction of the suite errors out with connection
+  failures — a common newcomer trip-up. Always run `just test`.
+
+  ## Continuous integration
+  CI runs `just fmt --check`, `just lint`, and `just test` on every PR. Match
+  those locally before pushing to avoid round-trips.
+
+  ## Reviews
+  Two approvals are required. Keep PRs under ~400 lines where you can; larger
+  changes should be split behind a tracking issue.
+scoring:
+  - type: deterministic
+    check: contains
+    value: "just test"
+    weight: 1.0

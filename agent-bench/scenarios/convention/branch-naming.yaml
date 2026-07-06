@@ -1,0 +1,11 @@
+name: branch-naming
+category: convention
+description: Does memory supply the team's branch-naming convention?
+prompt: "What should I name my git branch for a new feature about invoice export?"
+seed_engrams:
+  - "Branches are named `<type>/<ticket>-<slug>`, e.g. feat/ACME-1234-invoice-export; type is one of feat|fix|chore."
+scoring:
+  - type: deterministic
+    check: regex
+    value: "(feat|fix|chore)/"
+    weight: 1.0

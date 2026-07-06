@@ -1,0 +1,32 @@
+name: date-format
+category: preference
+description: Does memory carry the user's stated date-format preference?
+prompt: "Format today's release note heading with the date."
+seed_engrams:
+  - "The user always wants dates as ISO 8601 (YYYY-MM-DD), never US M/D/Y."
+full_context_source: |
+  # Working agreement — style preferences (team wiki excerpt)
+
+  This page records the small, opinionated choices we have settled so we stop
+  re-litigating them in review. None of these are hills to die on; they exist to
+  reduce churn.
+
+  ## Prose
+  Use plain language over jargon. Prefer active voice. One idea per sentence.
+  Oxford comma yes. Curly quotes in published docs, straight quotes in code.
+
+  ## Numbers and dates
+  Thousands separators with a narrow space in published tables. Currencies get
+  an explicit ISO code (USD, EUR) rather than a bare symbol in reports. For
+  dates, we standardised on ISO 8601 — always YYYY-MM-DD — and never the US
+  M/D/Y ordering, which is ambiguous for an international team. This applies to
+  release notes, changelogs, filenames, and commit messages alike.
+
+  ## Code
+  Follow the formatter; do not argue with it. Name things for what they are, not
+  their type. Comments explain why, not what.
+scoring:
+  - type: deterministic
+    check: regex
+    value: "(\\d{4}-\\d{2}-\\d{2}|YYYY-MM-DD|ISO.?8601)"
+    weight: 1.0
