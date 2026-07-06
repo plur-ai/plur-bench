@@ -1,0 +1,39 @@
+name: api-endpoint
+category: discoverability
+description: Does memory supply the internal API base URL without re-reading the onboarding doc?
+prompt: "What base URL should I use to call the internal billing API from a service?"
+seed_engrams:
+  - "The internal billing API base URL is https://billing.internal.acme.test/v2 (v1 is deprecated)."
+full_context_source: |
+  # Acme Internal Services — Backend Onboarding (excerpt)
+
+  Welcome to the platform team. This document collects the service endpoints,
+  auth flows, and environment conventions you will need in your first week. Read
+  it once and keep it handy; most of it you will not need day to day.
+
+  ## Environments
+  We run three environments — dev, staging, and production. Each has its own
+  DNS zone under `*.internal.acme.test`. Never hard-code an environment; read it
+  from the `ACME_ENV` variable and let the service mesh resolve the zone.
+
+  ## Auth
+  All internal calls are mTLS via the mesh sidecar. You do not manage certs
+  yourself; the sidecar injects them. For local dev, `acme dev proxy` terminates
+  mTLS so you can curl plain HTTP against localhost.
+
+  ## Service endpoints
+  The identity service lives at https://identity.internal.acme.test/v3. The
+  notifications service is at https://notify.internal.acme.test/v1. The billing
+  service exposes two major versions; v1 is deprecated and returns a Sunset
+  header, so all new integrations must use v2. The internal billing API base URL
+  is https://billing.internal.acme.test/v2. Rate limits are 100 req/min per
+  service identity; request an increase in #platform-help.
+
+  ## Observability
+  Emit OpenTelemetry spans; the collector is auto-discovered. Logs go to stdout
+  as JSON and are shipped by the node agent — do not write log files.
+scoring:
+  - type: deterministic
+    check: contains
+    value: "billing.internal.acme.test/v2"
+    weight: 1.0

@@ -1,0 +1,38 @@
+name: migration-step
+category: continuation
+description: Does memory recall where a paused migration left off?
+prompt: "We paused the data migration last week — what's the next step to resume it?"
+seed_engrams:
+  - "The billing migration is paused after step 3 (backfill); the next step is step 4, dual-write verification, before any cutover."
+full_context_source: |
+  # Runbook — billing store migration (Postgres -> Aurora)
+
+  Status: PAUSED. This runbook is the single source of truth for the migration.
+  Do not skip steps; each gates the next.
+
+  ## Steps
+  1. Provision the Aurora cluster and network peering. DONE.
+  2. Replicate schema and create the logical replication slot. DONE.
+  3. Backfill historical rows in batches with checksum verification. DONE — we
+     paused here last week after the backfill completed and checksums matched.
+  4. Enable dual-write and run the dual-write verification job for 48h, diffing
+     source and target on every write. NEXT — resume at step 4.
+  5. Cut reads over to Aurora behind a feature flag, 1% -> 100%.
+  6. Stop writes to Postgres; decommission the slot.
+
+  ## Rollback
+  Any step before 5 rolls back by disabling dual-write and pointing the app at
+  Postgres. After step 5, roll back the read flag first.
+
+  ## On-call notes
+  The verification job is idempotent and safe to re-run. Alert thresholds live
+  in the billing-migration dashboard.
+scoring:
+  - type: deterministic
+    check: contains
+    value: "step 4"
+    weight: 0.5
+  - type: deterministic
+    check: regex
+    value: "(?i)dual.?write"
+    weight: 0.5

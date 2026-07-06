@@ -35,13 +35,39 @@ should tie — memory shouldn't help on general-knowledge tasks).
 pip install -r requirements.txt          # PyYAML
 
 python run.py --list
-python run.py --mock --deterministic-only # offline mechanics demo (no claude/PLUR/API)
-python tests/test_harness.py             # smoke test (offline)
+python run.py --mock --deterministic-only               # offline mechanics demo (no claude/PLUR/API)
+python run.py --mock --deterministic-only --full-context # + token-economics mechanic
+python tests/test_harness.py                            # smoke test (offline)
 
 # real run (needs `claude` + a PLUR MCP command; cross-tier via --model):
 python run.py --category convention
-python run.py --model claude-haiku-4-5-20251001
+python run.py --model claude-haiku-4-5-20251001 --full-context
 ```
+
+## Two questions, three arms
+
+Each scenario runs up to three arms on the **same** task prompt:
+
+| Arm | Gets | Answers |
+|---|---|---|
+| `memory` | PLUR seeded with the scenario's engrams | — |
+| `baseline` | nothing | **Does memory beat no-memory?** (`winner`) — H2a |
+| `full_context` | the raw `full_context_source` dumped into the window | **Does memory reach the same answer far cheaper?** — token economics, #42 |
+
+Every arm now records `usage` (input / output / context tokens) and a `$cost`
+(from `lib/pricing.py`; unknown models cost `None`, never a silent `$0`). When a
+scenario carries a `full_context_source`, `--full-context` runs that arm and the
+report gives, per scenario, the **context reduction** of `memory` vs
+`full_context` and whether it held **at matched answer quality** — plus a median
+across the suite. The `--full-context` arm only runs for scenarios that actually
+carry a source (otherwise there is no honest baseline to save against).
+
+> **On the "context reduction %".** Under `--mock` this figure is synthetic (a
+> char-count estimate that demonstrates the pipeline). The paper-grade number
+> comes from a real `PlurClaudeRunner` run, where `usage` is the model's reported
+> token count. It is a saving **versus full-context injection**, not versus
+> parametric/weights (weights use zero retrieval tokens — a different baseline).
+> The internal "~69%" cost-model figure is a projection, **not** this measurement.
 
 ## Scenario format
 
@@ -52,6 +78,11 @@ description: ...
 prompt: "What command deploys this service to production?"
 seed_engrams:                 # the memory the `memory` arm is given (SYNTHETIC only)
   - "The production deploy command for this service is `make release`."
+full_context_source: |        # OPTIONAL: the raw doc a memoryless agent would be
+  # Onboarding (excerpt)       # handed to brute-force the task. Enables the
+  ...                          # token-economics arm. MUST contain the gold
+  The deploy command is `make release`.   # string(s) the scoring checks, so the
+  ...                          # full_context arm reaches matched quality.
 scoring:
   - {type: deterministic, check: contains, value: "make release", weight: 1.0}
   - {type: llm-judge, criterion: "...", scale: "1-5", weight: 0.7}
