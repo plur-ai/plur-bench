@@ -1,7 +1,7 @@
 /**
  * Extended retrieval metrics: R@3, MRR, nDCG@5, and estimated per-1k cost.
  *
- * Ported from plur-ai/plur#511 (issue #222). plur-bench's main harness
+ * Ported from plur-ai/plur#511, which addressed plur-ai/plur#222. plur-bench's main harness
  * (benchmark/per-question.ts) already reports R@1/R@5/R@10 and token cost; these
  * functions add the metrics #511 introduced so the same numbers can be produced
  * here rather than in the monorepo. They are pure and operate on a list of
@@ -11,7 +11,7 @@
  * Wiring note: per-question.ts does not yet thread a per-query `rank` into its
  * output, so these are not wired into the live harness yet. Threading rank
  * through (and regenerating docs/reports/2026-07-08-longmemeval-s.md on the
- * full 500-question corpus) is the remaining step. Until then the functions are
+ * full 500-question corpus) is the remaining step, tracked in plur-bench #47. Until then the functions are
  * covered by unit tests and can score any rank list, e.g. from a monorepo run.
  */
 
