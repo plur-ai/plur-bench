@@ -179,7 +179,7 @@ docker compose --profile gpu up benchmark-runner-gpu        # A100
 | **Scoring** | canonical_doc: a retrieved unit from `answer_session_ids` must be in top-K | Same hit definition gbrain uses (session-membership). |
 | **Granularity** | what a "unit" is — `--granularity turn\|chunk\|session` | **The lever that makes scores comparable.** gbrain = chunk. Default `turn` is *not* comparable. See below. |
 | **Session dedup** | `--dedup-sessions` collapses top-K to distinct sessions before scoring | Matches gbrain's best-per-page; off by default. See [Session dedup](#session-dedup--exact-best-per-page-parity). |
-| **Retrieval code** | PLUR's `searchEngrams` + `hybridSearchWithMeta` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run |
+| **Retrieval code** | `--strategy vendored-core` (default): PLUR's `searchEngrams` + `rrfMerge` + `applyReranker` (vendored from `packages/core/src/`) | Tests the production code path users run. `--strategy enterprise-http` points the same protocol at a live PLUR Enterprise deployment — see [Retrieval strategies](#retrieval-strategies--which-system-is-under-test). |
 
 ---
 
@@ -469,6 +469,60 @@ runs can share a results directory without overwriting each other.
 
 ---
 
+## Retrieval strategies — which system is under test
+
+`--strategy` selects the retrieval **backend**. Everything else — corpus
+slicing, session mapping, Recall@K, the methodology block, the manifest — is
+shared, so swapping the engine cannot move the scoring goalposts.
+
+| `--strategy` | Backend | `system.name` in the manifest |
+|---|---|---|
+| `vendored-core` *(default)* | PLUR core's vendored retrieval, in-process (`searchEngrams` → embeddings → `rrfMerge` → `applyReranker`) | `plur` |
+| `enterprise-http` | A live PLUR Enterprise deployment over its REST API (`/api/v1/engrams`, `/api/v1/recall`) | `plur:enterprise-http` |
+
+Why this exists: a server deployment does not necessarily serve the same
+retrieval path as vendored core. Before this seam existed the harness could
+only measure vendored core, so every published LongMemEval number described
+core and said nothing about what a given deployment actually serves.
+
+```bash
+# default — unchanged, this is what every published number was measured with
+npx tsx benchmark/per-question.ts --mode hybrid --granularity chunk
+
+# same protocol, same corpus, different engine
+PLUR_ENTERPRISE_URL=https://plur.example.com \
+PLUR_ENTERPRISE_TOKEN=... \
+  npx tsx benchmark/per-question.ts --mode hybrid --granularity chunk \
+    --strategy enterprise-http
+```
+
+`enterprise-http` env vars: `PLUR_ENTERPRISE_URL`, `PLUR_ENTERPRISE_TOKEN`
+(required); `PLUR_ENTERPRISE_SCOPE` (default: the caller's personal scope,
+resolved from `GET /api/v1/me`), `PLUR_ENTERPRISE_CONCURRENCY` (8),
+`PLUR_ENTERPRISE_TIMEOUT_MS` (30000).
+
+Properties:
+
+- **The default is behaviour-preserving.** `benchmark/retrieval-strategy.test.ts`
+  runs a fixed corpus through a verbatim copy of the pre-refactor inline code
+  and through `VendoredCoreStrategy`, and asserts identical ranked ids for
+  `bm25`/`hybrid`/`rerank`. `system.name` stays `plur` with an empty
+  `adapter_config`, so the methodology hash — and therefore every published
+  number and every existing checkpoint directory — is untouched.
+- **A non-default strategy changes the methodology hash**, on purpose: it is a
+  different system under test, and its numbers must not be mistakable for core's.
+- **Only `search()` is timed.** Ingest happens in `prepare()`, so a remote
+  backend's corpus-loading cost is never charged to query latency.
+- **`enterprise-http` writes then retires.** Each question's corpus is ingested
+  into the target scope and retired in `teardown()`; point it at a deployment
+  and scope you are authorised to write to.
+- **`--mode rerank` is refused on `enterprise-http`** — the enterprise recall API
+  exposes `keyword|hybrid` only, so running it would measure hybrid under a
+  "rerank" label. Likewise a `hybrid` request answered with `mode=keyword`
+  (no pgvector) is a hard error, not a silently relabelled BM25 run.
+
+---
+
 ## Repository structure
 
 ```
@@ -479,7 +533,10 @@ plur-bench/
 ├── entrypoint.sh            # modes: matrix (default), single, shell
 ├── package.json
 ├── benchmark/
-│   └── per-question.ts      # the working harness (per-question, canonical-doc, resumable)
+│   ├── per-question.ts      # the working harness (per-question, canonical-doc, resumable)
+│   ├── retrieval-strategy.ts        # the swappable-backend seam + --strategy registry
+│   ├── strategy-vendored-core.ts    # default: PLUR core retrieval, in-process
+│   └── strategy-enterprise-http.ts  # a live PLUR Enterprise deployment over /api/v1
 ├── src/plur-core/           # vendored PLUR retrieval code
 │   ├── fts.ts               # searchEngrams (PLUR BM25)
 │   ├── hybrid-search.ts     # rrfMerge, applyReranker, hybridSearchWithMeta

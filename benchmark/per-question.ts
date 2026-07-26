@@ -6,9 +6,11 @@
  * LongMemEval paper. Each question gets its own corpus; scoring uses
  * LongMemEval's canonical `answer_session_ids` (strict R@K).
  *
- * Uses PLUR's vendored production retrieval code (`searchEngrams`,
- * `hybridSearchWithMeta`, `applyReranker`) so the numbers match what
- * PLUR ships.
+ * Retrieval is pluggable (`--strategy`, see `retrieval-strategy.ts`); the
+ * default `vendored-core` runs PLUR's vendored production retrieval code
+ * (`searchEngrams`, `rrfMerge`, `applyReranker`) in-process, so the numbers
+ * match what PLUR ships. Scoring, methodology and reporting are shared by
+ * every strategy, so swapping the engine can never move the goalposts.
  *
  * Resume / checkpoint:
  *   --checkpoint-dir <path>   each question writes a JSON; restart skips done.
@@ -22,16 +24,28 @@
  * Resume next batch after stopping at 50:
  *   npx tsx benchmark/per-question.ts --mode rerank --limit 100 --checkpoint-dir results/rerank-checkpoints
  *   (limit 100 = scans first 100 questions; checkpoints from previous 50 skip)
+ *
+ * Measure a live PLUR Enterprise deployment instead of vendored core:
+ *   PLUR_ENTERPRISE_URL=... PLUR_ENTERPRISE_TOKEN=... \
+ *     npx tsx benchmark/per-question.ts --mode hybrid --strategy enterprise-http
  */
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { searchEngrams, engramSearchText } from '../src/plur-core/fts.js'
-import { rrfMerge, applyReranker } from '../src/plur-core/hybrid-search.js'
 import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/index.js'
 import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import type { Engram } from '../src/plur-core/schemas/engram.js'
+import {
+  createStrategy,
+  isStrategyName,
+  strategyAdapterConfig,
+  strategySystemName,
+  strategyUsesLocalModels,
+  DEFAULT_STRATEGY,
+  STRATEGY_NAMES,
+  type StrategyName,
+} from './retrieval-strategy.js'
 import { chunkText } from './chunker.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
 import type { DatasetMeta } from './corpus.js'
@@ -69,13 +83,6 @@ export type Granularity = 'turn' | 'chunk' | 'session'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const DEFAULT_CORPUS = path.join(__dirname, '../corpus/longmemeval_s.json')
-
-function cosineSim(a: Float32Array, b: Float32Array): number {
-  let dot = 0, na = 0, nb = 0
-  const n = Math.min(a.length, b.length)
-  for (let i = 0; i < n; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb) + 1e-12)
-}
 
 const CACHE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'plur-bench-pq-cache-'))
 process.on('exit', () => {
@@ -130,6 +137,11 @@ interface RunOptions {
   comparabilityTarget: string | null
   // Drop LOCOMO category-5 (adversarial) QAs — mem0's protocol. #12
   excludeAdversarial: boolean
+  // Which retrieval backend answers the queries. 'vendored-core' (default) is
+  // PLUR core's in-process retrieval — the engine every published number was
+  // measured with. Other strategies target a different system under test and
+  // deliberately perturb the methodology hash.
+  strategy: StrategyName
 }
 
 /** mem0-paper preset (arXiv:2504.19413): pins the comparability-critical choices.
@@ -146,10 +158,10 @@ function applyPreset(opts: RunOptions, seen: Set<string>): void {
   opts.excludeAdversarial = true
 }
 
-function parseArgs(argv: string[]): RunOptions {
+export function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true, strategy: DEFAULT_STRATEGY }
   const seen = new Set<string>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -166,6 +178,11 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--format' && argv[i + 1]) opts.format = argv[++i] as RunOptions['format']
     else if (a === '--preset' && argv[i + 1]) opts.preset = argv[++i] as RunOptions['preset']
     else if (a === '--include-adversarial') opts.excludeAdversarial = false
+    else if (a === '--strategy' && argv[i + 1]) opts.strategy = argv[++i] as StrategyName
+  }
+  if (!isStrategyName(opts.strategy)) {
+    console.error(`[fatal] --strategy must be one of ${STRATEGY_NAMES.join('|')}, got '${opts.strategy}'`)
+    process.exit(1)
   }
   if (opts.preset && opts.preset !== 'mem0-paper') {
     console.error(`[fatal] --preset must be mem0-paper, got '${opts.preset}'`)
@@ -190,6 +207,10 @@ function parseArgs(argv: string[]): RunOptions {
   }
   if (isControlMode(opts.mode) && opts.scoring !== 'llm_judge') {
     console.error(`[fatal] --mode ${opts.mode} is a control baseline and only works with --scoring llm_judge.`)
+    process.exit(1)
+  }
+  if (isControlMode(opts.mode) && opts.strategy !== DEFAULT_STRATEGY) {
+    console.error(`[fatal] --mode ${opts.mode} does no retrieval, so --strategy ${opts.strategy} would be recorded but never used.`)
     process.exit(1)
   }
   if (!Number.isInteger(opts.runs) || opts.runs < 1) {
@@ -413,6 +434,7 @@ async function main(): Promise<void> {
   } catch { /* registry unreadable — fall back to the raw path */ }
 
   console.log(`[setup] mode=${opts.mode} granularity=${opts.granularity} dedup_sessions=${opts.dedupSessions} top_k=${opts.topK} scoring=${opts.scoring} format=${format}${opts.preset ? ` preset=${opts.preset}` : ''} limit=${opts.limit ?? 'all'}`)
+  if (opts.strategy !== DEFAULT_STRATEGY) console.log(`[setup] strategy=${opts.strategy}`)
   console.log(`[setup] corpus=${corpusPath}`)
   if (!fs.existsSync(corpusPath)) {
     console.error(`[fatal] corpus not found at ${corpusPath}`)
@@ -428,9 +450,14 @@ async function main(): Promise<void> {
   console.log(`[setup] ${lmeval.length} questions loaded${format === 'locomo' ? ` (LOCOMO${opts.excludeAdversarial ? ', adversarial excluded' : ''})` : ''}`)
   const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
 
+  // Local embedder / reranker models are only loaded for in-process strategies.
+  // A remote backend embeds and ranks server-side, so downloading a few hundred
+  // MB of ONNX here would be pure waste — and naming a local model in the
+  // methodology would misattribute the models the remote system actually used.
+  const localModels = strategyUsesLocalModels(opts.strategy)
   let embedder: ReturnType<typeof getEmbedder> | null = null
   let embedderName: string | null = null
-  if (opts.mode === 'hybrid' || opts.mode === 'rerank') {
+  if (localModels && (opts.mode === 'hybrid' || opts.mode === 'rerank')) {
     const name = resolveEmbedderName()
     embedderName = name
     console.log(`[setup] embedder=${name}`)
@@ -438,13 +465,19 @@ async function main(): Promise<void> {
   }
   let reranker: ReturnType<typeof getReranker> | null = null
   let rerankerName: string | null = null
-  if (opts.mode === 'rerank') {
+  if (localModels && opts.mode === 'rerank') {
     const name = resolveRerankerName()
     const resolved = name === 'off' ? 'bge-reranker-v2-m3' : name
     rerankerName = resolved
     console.log(`[setup] reranker=${resolved}`)
     reranker = getReranker(resolved)
   }
+
+  // The retrieval backend under test. Built once; `prepare`/`teardown` bracket
+  // each question. Control modes do no retrieval, so they never build one.
+  const strategy = isControlMode(opts.mode)
+    ? null
+    : await createStrategy(opts.strategy, { embedder, reranker })
 
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
   // unless the offline mock judge is selected.
@@ -490,16 +523,24 @@ async function main(): Promise<void> {
     },
     system: {
       // Control baselines render as reference rows in comparison tables (#11).
-      name: isControlMode(opts.mode) ? `control:${opts.mode}` : 'plur',
+      // For retrieval runs the name identifies the SYSTEM UNDER TEST, which is
+      // the strategy: 'plur' for vendored core (unchanged, so every previously
+      // published number keeps its methodology hash), 'plur:<strategy>' for
+      // anything else.
+      name: isControlMode(opts.mode) ? `control:${opts.mode}` : strategySystemName(opts.strategy),
       mode: opts.mode,
       embedder: embedderName,
       reranker: rerankerName,
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
       // LOCOMO adapter records the speaker/role + dia-id mapping — the exact
-      // point where mem0's run of Zep was disputed (#12).
-      adapter_config: format === 'locomo'
-        ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
-        : {},
+      // point where mem0's run of Zep was disputed (#12). The strategy adds its
+      // own entry only when it is not the default, again for hash stability.
+      adapter_config: {
+        ...(format === 'locomo'
+          ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
+          : {}),
+        ...strategyAdapterConfig(opts.strategy),
+      },
     },
     comparability: { target: opts.comparabilityTarget, caveats: [] },
     scoring: opts.scoring === 'llm_judge'
@@ -611,34 +652,18 @@ async function main(): Promise<void> {
       }
       if (canonical.size === 0) continue
 
-      const t0 = process.hrtime.bigint()
+      // Retrieval is the ONLY thing the strategy owns. Indexing/ingest happens
+      // in prepare(), outside the timed window; teardown() releases whatever
+      // prepare() acquired, even when scoring below throws.
       let results: Engram[] = []
-      if (opts.mode === 'bm25') {
-        results = searchEngrams(engrams, q.question, opts.topK)
-      } else {
-        const fetchN = opts.mode === 'rerank' ? Math.max(opts.topK, 50) : opts.topK
-        const bm25 = searchEngrams(engrams, q.question, Math.min(engrams.length, fetchN * 3))
-        const adapter = embedder!
-        const texts = engrams.map(engramSearchText)
-        const [queryVec, engramVecs] = await Promise.all([
-          adapter.embed(q.question),
-          adapter.embedBatch(texts),
-        ])
-        const vecScores: Array<{ engram: Engram; score: number }> = []
-        for (let i = 0; i < engrams.length; i++) {
-          vecScores.push({ engram: engrams[i], score: cosineSim(queryVec, engramVecs[i]) })
-        }
-        vecScores.sort((a, b) => b.score - a.score)
-        const vecTop = vecScores.slice(0, Math.min(engrams.length, fetchN * 2)).map(s => s.engram)
-        const merged = rrfMerge([bm25, vecTop])
-        if (opts.mode === 'rerank') {
-          const reranked = await applyReranker(merged, q.question, { reranker: reranker! })
-          results = reranked.engrams.slice(0, opts.topK)
-        } else {
-          results = merged.slice(0, opts.topK)
-        }
+      await strategy!.prepare(engrams)
+      try {
+        const t0 = process.hrtime.bigint()
+        results = await strategy!.search(q.question, opts.topK, opts.mode)
+        lat_ms = Number(process.hrtime.bigint() - t0) / 1e6
+      } finally {
+        await strategy!.teardown()
       }
-      lat_ms = Number(process.hrtime.bigint() - t0) / 1e6
 
       const idToSession = new Map<string, number>()
       for (let i = 0; i < engrams.length; i++) {
