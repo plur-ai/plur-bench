@@ -20,6 +20,8 @@ Retrieval recall and end-to-end answer accuracy are themselves different axes (s
 
 > **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
 
+> **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
+
 ---
 
 ## Headline result (LongMemEval-S, N=500, chunk granularity)
