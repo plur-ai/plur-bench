@@ -120,6 +120,8 @@ export const ManifestSchema = z.object({
   // Present only for llm_judge runs; null for canonical_doc. #10
   accuracy: AccuracyBlock.nullable().default(null),
   cost: CostBlock.nullable().default(null),
+  // false for hosted-adapter runs that need an API key to reproduce. #16/#17
+  locally_reproducible: z.boolean().default(true),
 })
 export type Manifest = z.infer<typeof ManifestSchema>
 

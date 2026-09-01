@@ -1,0 +1,14 @@
+# Memobase adapter config (#17). Content sha256 → methodology.system.adapter_config.
+adapter: memobase
+system: memobase-oss          # memodb-io/memobase
+client: local                # local Memobase server (docker-compose `memobase`)
+project_url: http://localhost:8019   # override via MEMOBASE_URL
+role_handling: "turns inserted as messages with role preserved per Memobase blob API"
+timestamps: "session timestamp passed in the blob's created_at field"
+retrieval: "context/profile search mapped back to source session"
+parallelism: "single-process"
+locally_reproducible: true
+notes: >
+  Requires `pip install memobase` + a running Memobase server and an LLM key.
+  Memobase publishes LOCOMO category numbers — useful for a LOCOMO cross-check.
+  API mapping per Memobase docs; confirm on first real run. Not run in CI.

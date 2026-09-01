@@ -1,0 +1,15 @@
+# LangMem adapter config (#17). Content sha256 → methodology.system.adapter_config.
+adapter: langmem
+system: langmem-oss           # langchain-ai/langmem (MIT)
+client: local
+model: gpt-4o-mini           # memory-manager LLM (LangMem docs default)
+embedder: text-embedding-3-small
+role_handling: "turns passed as role-tagged messages to the memory manager"
+timestamps: "not used (LangMem has no dedicated temporal field)"
+retrieval: "store.search(query, limit=k); mapped back to source session"
+parallelism: "single-process"
+locally_reproducible: true
+notes: >
+  Requires `pip install langmem langgraph` + OPENAI_API_KEY. No first-party
+  benchmark — included for coverage. API mapping per LangMem docs; confirm on
+  first real run. Not run in CI.

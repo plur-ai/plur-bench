@@ -1,0 +1,14 @@
+# Zep Cloud adapter config (#17). HOSTED — disabled unless ZEP_API_KEY is set.
+adapter: zep-cloud
+system: zep-cloud             # hosted getzep.com API
+client: hosted
+enabled_by: ZEP_API_KEY
+locally_reproducible: false   # hosted — cannot be rerun without the key/account
+role_handling: "messages added to a Zep thread with role preserved"
+timestamps: "session timestamp passed via the message created_at field (the disputed axis)"
+retrieval: "zep.graph/memory search; results mapped back to source session"
+parallelism: "documented: parallel search calls (a Zep↔mem0 dispute axis — stated explicitly)"
+notes: >
+  Disabled by default. Set ZEP_API_KEY to enable; manifests are flagged
+  locally_reproducible:false. Requires `pip install zep-cloud`. API mapping per
+  Zep docs; confirm on first real run. Never required by tests/CI.

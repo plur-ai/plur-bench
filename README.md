@@ -18,6 +18,10 @@ Memory quality is not one number. plur-bench keeps three distinct axes in separa
 
 Retrieval recall and end-to-end answer accuracy are themselves different axes (separate tables below). The editability and agent-task axes answer what recall cannot: whether the memory's **design** — correctability, decay, injection — changes outcomes. Each axis ships an offline path (`*:test` / `*:smoke` / `*:demo`, no API key) and a real path that runs on a configured box.
 
+> **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
+
+> **New here?** Start with the [tutorial & researcher onboarding guide](docs/tutorial.md) — it explains the metrics and walks through running, reading, and trusting results end to end.
+
 ---
 
 ## Headline result (LongMemEval-S, N=500, chunk granularity)
@@ -400,6 +404,103 @@ PLUR_JUDGE=mock pnpm bm25 --corpus locomo --preset mem0-paper --scoring llm_judg
 
 > Schema note: the adapter follows the `snap-research/locomo` `locomo10.json`
 > field layout; confirm the mapping against the release on the first real run.
+
+---
+
+## Adapters — running competitors in-harness (Lane B)
+
+Lane A compares PLUR against competitors' *published* numbers. **Lane B** runs
+their code inside plur-bench under an identical protocol — same corpus bytes,
+same scoring, same judge — via a `MemorySystem` adapter layer. Full design:
+[`docs/lane-b-adapters.md`](docs/lane-b-adapters.md).
+
+The interface (`benchmark/adapters/types.ts`) is deliberately small — `ingest`,
+`search`, optional `answer`, `reset`, plus capability flags — and keeps **roles
+and timestamps as typed inputs** (mis-mapping them was the #1 cause of the
+Zep↔mem0 dispute). Each `search` hit carries its `session`, so the existing
+`canonical_doc` R@K scorer works across every adapter unchanged.
+
+- **PLUR is the first adapter** (`benchmark/adapters/plur.ts`) — it wraps the
+  vendored-core retrieval and the whole harness now runs through it. Engram
+  construction is shared (`benchmark/engrams.ts`), so the adapter is
+  **identical-by-construction** to the old inline path: zero score drift,
+  enforced by a unit test (adapter hits == the raw `searchEngrams` call) and by
+  the CI fixture run (golden R@5 unchanged).
+- **Every adapter ships a committed config** (`benchmark/adapters/<name>/config.yaml`)
+  whose content hash is recorded in `methodology.system.adapter_config`. Each
+  result-affecting setting must cite the vendor's documented best practice.
+- **External (Python) systems** speak a newline-delimited JSON-RPC over stdio to
+  a per-system subprocess — process-isolated and mockable, so tests/CI stay
+  keyless and dependency-free. (Implemented in #16 onward.)
+- **Hosted systems** (Zep Cloud, Supermemory) are prepared but disabled by
+  default; they activate only with an env key and are flagged
+  `locally_reproducible: false`.
+
+Select a system with `--adapter` (default `plur`):
+
+```bash
+pnpm bm25:chunk                              # PLUR (default adapter)
+pnpm bm25:chunk --adapter mem0               # mem0 OSS, in-harness
+```
+
+### mem0 OSS adapter (#16)
+
+Runs the **local `mem0.Memory`** (Apache 2.0) in a Python subprocess —
+deliberately **not** the hosted `MemoryClient`. mem0's own eval scripts call the
+hosted platform, and local reproductions of those numbers have failed
+(mem0ai/mem0#2800, #3944); the adapter only ever constructs the local `Memory`
+so our number is reproducible.
+
+```bash
+pip install mem0ai                           # in the Python env the harness spawns
+OPENAI_API_KEY=…                             # mem0 distils memories via an LLM
+pnpm bm25:chunk --adapter mem0 --scoring llm_judge
+pnpm bm25 --corpus locomo --preset mem0-paper --adapter mem0 --scoring llm_judge
+```
+
+Config: `benchmark/adapters/mem0/config.yaml` (pinned LLM/embedder per mem0's
+documented local setup, role + timestamp handling, `locally_reproducible: true`);
+its hash is recorded in the manifest. Absent `mem0ai`/`python3`, the run fails
+with the subprocess's stderr surfaced — the same posture as a missing API key.
+Swap the LLM/embedder providers to `ollama` in the config for a fully offline run.
+
+**Comparison framing (PLUR-OSS vs mem0's published platform numbers).** When the
+run lands, the report will show our same-harness mem0-OSS scores beside mem0's
+published figures (LongMemEval 94.4 accuracy, LOCOMO J 66.9–68.4). Expect a gap,
+and attribute it explicitly to the enumerated protocol differences rather than
+"mem0 is worse": (1) **local OSS `Memory` vs hosted platform** — different
+distillation/retrieval stack; (2) **judge model + retrieval depth** — mem0's
+LongMemEval 94.4 used a gpt-4o judge at top-200, the paper's LOCOMO used
+gpt-4o-mini at top-30 (the two alone shift ~25 pp); (3) **our fixed answer model**
+vs mem0's. The point of Lane B is that *our* row is reproducible and its protocol
+is fully declared in the manifest — the published numbers are not.
+
+### Adapter coverage (#17)
+
+| Adapter | `--adapter` | Type | Infra | Enable |
+|---|---|---|---|---|
+| PLUR | `plur` (default) | local | none | always |
+| mem0 OSS | `mem0` | local | none | `pip install mem0ai` |
+| Graphiti | `graphiti` | local | Neo4j | `pip install graphiti-core` + `docker compose --profile graphiti up neo4j` |
+| Letta | `letta` | local (agentic) | Letta server | `pip install letta` + `docker compose --profile letta up letta` |
+| LangMem | `langmem` | local | none | `pip install langmem langgraph` |
+| Memobase | `memobase` | local | Memobase server | `pip install memobase` + `docker compose --profile memobase up memobase` |
+| Zep Cloud | `zep-cloud` | **hosted** | — | set `ZEP_API_KEY` (flagged `locally_reproducible:false`) |
+| Supermemory | `supermemory` | **hosted** | — | set `SUPERMEMORY_API_KEY` (flagged `locally_reproducible:false`) |
+
+Each ships a committed `benchmark/adapters/<name>/config.yaml` (role mapping,
+timestamp field, search parallelism — all explicit, the Zep↔mem0 dispute
+standard) whose hash is recorded in the manifest. Local adapters need their
+Python package (and, where noted, a docker-compose service); absent it, the run
+fails with the subprocess's stderr surfaced. **Hosted adapters are disabled by
+default** — `getExternalAdapter` throws unless the API key is set — and never
+required by tests or CI. The infra services are opt-in docker-compose profiles
+(`graphiti`, `letta`, `memobase`); none is needed for PLUR, mem0, or CI.
+
+> The external server shims (`benchmark/adapters/<name>/server.py`) follow each
+> vendor's documented API; confirm the mapping against the installed release on
+> the first real run. They are gated and never executed in CI — the JSON-RPC
+> transport is covered offline by a Node mock.
 
 ---
 
