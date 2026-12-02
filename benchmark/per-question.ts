@@ -31,6 +31,7 @@ import { searchEngrams, engramSearchText } from '../src/plur-core/fts.js'
 import { rrfMerge, applyReranker } from '../src/plur-core/hybrid-search.js'
 import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/index.js'
 import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
+import { packageSearch, loadPlurPackage } from './package-adapter.js'
 import type { Engram } from '../src/plur-core/schemas/engram.js'
 import { chunkText } from './chunker.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
@@ -92,10 +93,10 @@ export interface LMEvalQuestion {
   answer_session_ids: string[]
 }
 
-type RetrievalMode = 'bm25' | 'hybrid' | 'rerank'
+type RetrievalMode = 'bm25' | 'hybrid' | 'rerank' | 'package'
 type ControlMode = 'full-context' | 'no-memory'
 type Mode = RetrievalMode | ControlMode
-const MODES: Mode[] = ['bm25', 'hybrid', 'rerank', 'full-context', 'no-memory']
+const MODES: Mode[] = ['bm25', 'hybrid', 'rerank', 'package', 'full-context', 'no-memory']
 /** True for the no-retrieval control baselines (full-context / no-memory). #11 */
 export const isControlMode = (m: string): m is ControlMode => m === 'full-context' || m === 'no-memory'
 
@@ -130,6 +131,10 @@ interface RunOptions {
   comparabilityTarget: string | null
   // Drop LOCOMO category-5 (adversarial) QAs — mem0's protocol. #12
   excludeAdversarial: boolean
+  // --mode package: the installed @plur-ai/core release to drive (vendor-pkg/<v>)
+  plurVersion?: string
+  // --mode package: ask the package to rerank (rerank: true) instead of its default
+  packageRerank: boolean
 }
 
 /** mem0-paper preset (arXiv:2504.19413): pins the comparability-critical choices.
@@ -149,7 +154,7 @@ function applyPreset(opts: RunOptions, seen: Set<string>): void {
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true, packageRerank: false }
   const seen = new Set<string>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -166,6 +171,16 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--format' && argv[i + 1]) opts.format = argv[++i] as RunOptions['format']
     else if (a === '--preset' && argv[i + 1]) opts.preset = argv[++i] as RunOptions['preset']
     else if (a === '--include-adversarial') opts.excludeAdversarial = false
+    else if (a === '--plur-version' && argv[i + 1]) opts.plurVersion = argv[++i]
+    else if (a === '--package-rerank') opts.packageRerank = true
+  }
+  if (opts.mode === 'package' && !opts.plurVersion) {
+    console.error('[fatal] --mode package needs --plur-version <x.y.z> (install it with scripts/install-plur-package.sh)')
+    process.exit(1)
+  }
+  if (opts.mode !== 'package' && (opts.plurVersion || opts.packageRerank)) {
+    console.error('[fatal] --plur-version and --package-rerank only apply to --mode package')
+    process.exit(1)
   }
   if (opts.preset && opts.preset !== 'mem0-paper') {
     console.error(`[fatal] --preset must be mem0-paper, got '${opts.preset}'`)
@@ -446,6 +461,13 @@ async function main(): Promise<void> {
     reranker = getReranker(resolved)
   }
 
+  let plurPkg: Awaited<ReturnType<typeof loadPlurPackage>> | null = null
+  if (opts.mode === 'package') {
+    plurPkg = await loadPlurPackage(path.join(__dirname, '..'), opts.plurVersion!)
+    console.log(`[setup] package=@plur-ai/core@${plurPkg.version} rerank=${opts.packageRerank} entry=${plurPkg.entry}`)
+    if (process.env.PLUR_RERANKER) console.warn(`[warn] PLUR_RERANKER=${process.env.PLUR_RERANKER} is set; the package default arm is not the shipping default`)
+  }
+
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
   // unless the offline mock judge is selected.
   let judge: Judge | null = null
@@ -497,9 +519,14 @@ async function main(): Promise<void> {
       vendored_core_ref: process.env.PLUR_VENDORED_CORE_REF?.trim() || null,
       // LOCOMO adapter records the speaker/role + dia-id mapping — the exact
       // point where mem0's run of Zep was disputed (#12).
-      adapter_config: format === 'locomo'
-        ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
-        : {},
+      adapter_config: {
+        ...(format === 'locomo'
+          ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
+          : {}),
+        ...(plurPkg
+          ? { package: '@plur-ai/core', package_version: plurPkg.version, package_rerank: opts.packageRerank, ingest: 'saveEngrams', recall: 'recallHybridWithMeta', plur_reranker_env: process.env.PLUR_RERANKER ?? null }
+          : {}),
+      },
     },
     comparability: { target: opts.comparabilityTarget, caveats: [] },
     scoring: opts.scoring === 'llm_judge'
@@ -613,7 +640,21 @@ async function main(): Promise<void> {
 
       const t0 = process.hrtime.bigint()
       let results: Engram[] = []
-      if (opts.mode === 'bm25') {
+      let pkgSessions: number[] | null = null
+      let pkgStatements: string[] = []
+      if (opts.mode === 'package') {
+        const r = await packageSearch({
+          Plur: plurPkg!.Plur,
+          store: plurPkg!.store,
+          units: engrams.map((e, i) => ({ text: e.statement ?? '', session: engramSession[i] })),
+          query: q.question,
+          topK: opts.topK,
+          rerank: opts.packageRerank,
+          questionId: q.question_id,
+        })
+        pkgSessions = r.rankedSessions
+        pkgStatements = r.statements
+      } else if (opts.mode === 'bm25') {
         results = searchEngrams(engrams, q.question, opts.topK)
       } else {
         const fetchN = opts.mode === 'rerank' ? Math.max(opts.topK, 50) : opts.topK
@@ -644,13 +685,15 @@ async function main(): Promise<void> {
       for (let i = 0; i < engrams.length; i++) {
         idToSession.set(engrams[i].id, engramSession[i])
       }
-      const rankedSessions = results.map(r => idToSession.get(r.id) ?? -1)
+      const rankedSessions = pkgSessions ?? results.map(r => idToSession.get(r.id) ?? -1)
       // With --dedup-sessions, score over distinct sessions (gbrain best-per-page).
       const sessions = opts.dedupSessions ? dedupeSessions(rankedSessions) : rankedSessions
       hit_1 = sessions.length > 0 && canonical.has(sessions[0])
       hit_5 = sessions.slice(0, 5).some(s => canonical.has(s))
       hit_10 = sessions.slice(0, 10).some(s => canonical.has(s))
-      contextUnits = results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
+      contextUnits = pkgSessions
+        ? pkgStatements.filter(Boolean)
+        : results.slice(0, opts.topK).map(r => (r.statement ?? '').trim()).filter(Boolean)
     }
 
     // R@K accumulators (controls contribute 0 hits; rendered as null, not 0%).

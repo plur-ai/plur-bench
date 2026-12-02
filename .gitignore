@@ -32,3 +32,6 @@ __pycache__/
 # harness resolves these via $PLUR_BENCH_REPO/corpus/monorepo/ (default: sibling
 # checkout). Committed, unlike the fetched-at-setup corpora above.
 !corpus/monorepo/
+
+# installed @plur-ai/core releases for --mode package (scripts/install-plur-package.sh)
+vendor-pkg/

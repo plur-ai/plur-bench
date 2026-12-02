@@ -39,7 +39,7 @@ export const SystemBlock = z.object({
   name: z.string(),
   // bm25/hybrid/rerank are retrieval modes; full-context/no-memory are the
   // honest control baselines (#11) that do no retrieval.
-  mode: z.enum(['bm25', 'hybrid', 'rerank', 'full-context', 'no-memory']),
+  mode: z.enum(['bm25', 'hybrid', 'rerank', 'package', 'full-context', 'no-memory']),
   embedder: z.string().nullable(),
   reranker: z.string().nullable(),
   vendored_core_ref: z.string().nullable(),
