@@ -32,6 +32,7 @@ import { rrfMerge, applyReranker } from '../src/plur-core/hybrid-search.js'
 import { getReranker, resolveRerankerName } from '../src/plur-core/rerankers/index.js'
 import { getEmbedder, resolveEmbedderName } from '../src/plur-core/embedders/index.js'
 import { packageSearch, loadPlurPackage } from './package-adapter.js'
+import { loadJsonlCache, fileSha256, promptSha256, FACTS_PROMPT, REWRITE_PROMPT, isAdviceQuery } from './user-facts.js'
 import type { Engram } from '../src/plur-core/schemas/engram.js'
 import { chunkText } from './chunker.js'
 import { sha256OfFile, loadDatasets } from './corpus.js'
@@ -135,6 +136,14 @@ interface RunOptions {
   plurVersion?: string
   // --mode package: ask the package to rerank (rerank: true) instead of its default
   packageRerank: boolean
+  // --mode package, preference work: extracted user facts (scripts/extract-user-facts.ts)
+  userFactsPath?: string
+  // --mode package: for advice-shaped questions, also search a facts-only store and fuse
+  profileRecall: boolean
+  // --mode package: LLM rewrite of each question, searched alongside it and fused
+  queryRewritePath?: string
+  // Only run questions of this question_type (e.g. single-session-preference)
+  questionType?: string
 }
 
 /** mem0-paper preset (arXiv:2504.19413): pins the comparability-critical choices.
@@ -154,7 +163,7 @@ function applyPreset(opts: RunOptions, seen: Set<string>): void {
 function parseArgs(argv: string[]): RunOptions {
   // Default granularity is 'turn' to keep existing runs reproducible.
   // Pass --granularity chunk for a fair gbrain comparison.
-  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true, packageRerank: false }
+  const opts: RunOptions = { mode: 'bm25', granularity: 'turn', topK: 10, corpusPath: DEFAULT_CORPUS, dedupSessions: false, scoring: 'canonical_doc', runs: 3, format: 'longmemeval', comparabilityTarget: null, excludeAdversarial: true, packageRerank: false, profileRecall: false }
   const seen = new Set<string>()
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -173,13 +182,21 @@ function parseArgs(argv: string[]): RunOptions {
     else if (a === '--include-adversarial') opts.excludeAdversarial = false
     else if (a === '--plur-version' && argv[i + 1]) opts.plurVersion = argv[++i]
     else if (a === '--package-rerank') opts.packageRerank = true
+    else if (a === '--user-facts' && argv[i + 1]) opts.userFactsPath = argv[++i]
+    else if (a === '--profile-recall') opts.profileRecall = true
+    else if (a === '--query-rewrite' && argv[i + 1]) opts.queryRewritePath = argv[++i]
+    else if (a === '--question-type' && argv[i + 1]) opts.questionType = argv[++i]
   }
   if (opts.mode === 'package' && !opts.plurVersion) {
     console.error('[fatal] --mode package needs --plur-version <x.y.z> (install it with scripts/install-plur-package.sh)')
     process.exit(1)
   }
-  if (opts.mode !== 'package' && (opts.plurVersion || opts.packageRerank)) {
-    console.error('[fatal] --plur-version and --package-rerank only apply to --mode package')
+  if (opts.mode !== 'package' && (opts.plurVersion || opts.packageRerank || opts.userFactsPath || opts.profileRecall || opts.queryRewritePath)) {
+    console.error('[fatal] --plur-version, --package-rerank, --user-facts, --profile-recall and --query-rewrite only apply to --mode package')
+    process.exit(1)
+  }
+  if (opts.profileRecall && !opts.userFactsPath) {
+    console.error('[fatal] --profile-recall searches the extracted user facts; pass --user-facts <file>')
     process.exit(1)
   }
   if (opts.preset && opts.preset !== 'mem0-paper') {
@@ -441,7 +458,9 @@ async function main(): Promise<void> {
     ? parseLocomo(fs.readFileSync(corpusPath, 'utf8'), { excludeAdversarial: opts.excludeAdversarial })
     : JSON.parse(fs.readFileSync(corpusPath, 'utf8'))
   console.log(`[setup] ${lmeval.length} questions loaded${format === 'locomo' ? ` (LOCOMO${opts.excludeAdversarial ? ', adversarial excluded' : ''})` : ''}`)
-  const questions = opts.limit ? lmeval.slice(0, opts.limit) : lmeval
+  const pool = opts.questionType ? lmeval.filter(q => q.question_type === opts.questionType) : lmeval
+  if (opts.questionType) console.log(`[setup] question_type=${opts.questionType} (${pool.length} questions)`)
+  const questions = opts.limit ? pool.slice(0, opts.limit) : pool
 
   let embedder: ReturnType<typeof getEmbedder> | null = null
   let embedderName: string | null = null
@@ -467,6 +486,10 @@ async function main(): Promise<void> {
     console.log(`[setup] package=@plur-ai/core@${plurPkg.version} rerank=${opts.packageRerank} entry=${plurPkg.entry}`)
     if (process.env.PLUR_RERANKER) console.warn(`[warn] PLUR_RERANKER=${process.env.PLUR_RERANKER} is set; the package default arm is not the shipping default`)
   }
+  const userFacts = opts.userFactsPath ? loadJsonlCache<string[]>(opts.userFactsPath) : null
+  const rewrites = opts.queryRewritePath ? loadJsonlCache<string>(opts.queryRewritePath) : null
+  if (userFacts) console.log(`[setup] user_facts=${opts.userFactsPath} sessions=${userFacts.size} profile_recall=${opts.profileRecall}`)
+  if (rewrites) console.log(`[setup] query_rewrite=${opts.queryRewritePath} questions=${rewrites.size}`)
 
   // LLM-judge setup (#10). Only in --scoring llm_judge; gated on an API key
   // unless the offline mock judge is selected.
@@ -524,7 +547,13 @@ async function main(): Promise<void> {
           ? { format: 'locomo', exclude_adversarial: opts.excludeAdversarial, preset: opts.preset ?? null, speaker_role_mapping: 'turn.speaker → engram role; dia-id D<n>:<m> → session n' }
           : {}),
         ...(plurPkg
-          ? { package: '@plur-ai/core', package_version: plurPkg.version, package_rerank: opts.packageRerank, ingest: 'saveEngrams', recall: 'recallHybridWithMeta', plur_reranker_env: process.env.PLUR_RERANKER ?? null }
+          ? {
+              package: '@plur-ai/core', package_version: plurPkg.version, package_rerank: opts.packageRerank, ingest: 'saveEngrams', recall: 'recallHybridWithMeta', plur_reranker_env: process.env.PLUR_RERANKER ?? null,
+              ...(opts.questionType ? { question_type: opts.questionType } : {}),
+              ...(opts.userFactsPath ? { user_facts: { sha256: fileSha256(opts.userFactsPath), prompt_sha256: promptSha256(FACTS_PROMPT), placement: 'main store, one unit per fact' } } : {}),
+              ...(opts.profileRecall ? { profile_recall: { gate: 'isAdviceQuery', store: 'facts only', fusion: 'rrf k=60' } } : {}),
+              ...(opts.queryRewritePath ? { query_rewrite: { sha256: fileSha256(opts.queryRewritePath), prompt_sha256: promptSha256(REWRITE_PROMPT), fusion: 'rrf k=60' } } : {}),
+            }
           : {}),
       },
     },
@@ -643,10 +672,29 @@ async function main(): Promise<void> {
       let pkgSessions: number[] | null = null
       let pkgStatements: string[] = []
       if (opts.mode === 'package') {
+        const factUnits: Array<{ text: string; session: number }> = []
+        if (userFacts) {
+          q.haystack_session_ids.forEach((sid, i) => {
+            const facts = userFacts.get(sid)
+            if (!facts) throw new Error(`no extracted facts for session ${sid} of ${q.question_id}; build the cache with scripts/extract-user-facts.ts facts`)
+            for (const f of facts) factUnits.push({ text: f, session: i + 1 })
+          })
+        }
+        let extraQueries: string[] | undefined
+        if (rewrites) {
+          const rw = rewrites.get(q.question_id)
+          if (!rw) throw new Error(`no query rewrite for ${q.question_id}; build the cache with scripts/extract-user-facts.ts rewrite`)
+          extraQueries = [rw]
+        }
         const r = await packageSearch({
           Plur: plurPkg!.Plur,
           store: plurPkg!.store,
-          units: engrams.map((e, i) => ({ text: e.statement ?? '', session: engramSession[i] })),
+          units: [
+            ...engrams.map((e, i) => ({ text: e.statement ?? '', session: engramSession[i] })),
+            ...factUnits,
+          ],
+          profileUnits: opts.profileRecall && isAdviceQuery(q.question) ? factUnits : undefined,
+          extraQueries,
           query: q.question,
           topK: opts.topK,
           rerank: opts.packageRerank,

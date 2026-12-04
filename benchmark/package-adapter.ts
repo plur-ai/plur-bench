@@ -20,6 +20,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { rrfFuse } from './user-facts.js'
 
 /** The slice of @plur-ai/core's Plur class this mode uses. */
 export interface PlurLike {
@@ -50,6 +51,12 @@ export interface PackageSearchInput {
   topK: number
   rerank: boolean
   questionId: string
+  /** Extra queries (e.g. an LLM rewrite of the question) run on the same store;
+   *  their rankings are fused with the main query's by reciprocal rank. */
+  extraQueries?: string[]
+  /** Profile recall: these units (extracted user facts) go into a second store
+   *  that holds nothing else, are searched with every query, and fused in. */
+  profileUnits?: Array<{ text: string; session: number }>
 }
 
 export interface PackageSearchResult {
@@ -72,41 +79,76 @@ export function sessionFromSource(source: string | undefined, questionId: string
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
+type Recalled = { id: string; statement?: string; source?: string }
+
+function writeStore(store: StoreFns, dir: string, units: Array<{ text: string; session: number }>, questionId: string, idPrefix: string): void {
+  const file = path.join(dir, 'engrams.yaml')
+  store.saveEngrams(file, units.map((u, i) => ({
+    id: `${idPrefix}-${i + 1}`,
+    status: 'active',
+    type: 'behavioral',
+    scope: 'global',
+    statement: u.text,
+    source: sourceFor(questionId, u.session),
+  })))
+  const kept = store.loadEngrams(file).length
+  if (kept !== units.length) {
+    throw new Error(`the store kept ${kept} of ${units.length} saved units for ${questionId}; refusing to score it`)
+  }
+}
+
+async function recallChecked(plur: PlurLike, query: string, input: PackageSearchInput): Promise<{ engrams: Recalled[]; remote: string | null }> {
+  const res = await plur.recallHybridWithMeta(query, {
+    limit: input.topK,
+    rerank: input.rerank,
+    deadline_ms: NO_DEADLINE_MS,
+  })
+  if (res.degraded_reason || (res.mode && res.mode !== 'hybrid')) {
+    throw new Error(`package recall came back degraded (mode=${String(res.mode)}${res.degraded_reason ? `, ${res.degraded_reason}` : ''}) for ${input.questionId}; refusing to score it`)
+  }
+  if (input.rerank && !(typeof res.reranked === 'number' && res.reranked > 0)) {
+    throw new Error(`rerank was requested but the result was not reranked (reranked=${String(res.reranked)}) for ${input.questionId}; the reranker fell back to fused order`)
+  }
+  if (res.local_complete === false) {
+    throw new Error(`package recall reported an incomplete local result for ${input.questionId}; refusing to score it`)
+  }
+  return { engrams: res.engrams.slice(0, input.topK), remote: res.remote?.state ?? null }
+}
+
 export async function packageSearch(input: PackageSearchInput): Promise<PackageSearchResult> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plur-bench-pkg-'))
-  let plur: PlurLike | null = null
+  const dirs: string[] = []
+  const plurs: PlurLike[] = []
+  const open = (units: Array<{ text: string; session: number }>, idPrefix: string): PlurLike => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plur-bench-pkg-'))
+    dirs.push(dir)
+    writeStore(input.store, dir, units, input.questionId, idPrefix)
+    const p = new input.Plur({ path: dir, autoDiscover: false })
+    plurs.push(p)
+    return p
+  }
   try {
-    const file = path.join(dir, 'engrams.yaml')
-    input.store.saveEngrams(file, input.units.map((u, i) => ({
-      id: `ENG-PQ-${i + 1}`,
-      status: 'active',
-      type: 'behavioral',
-      scope: 'global',
-      statement: u.text,
-      source: sourceFor(input.questionId, u.session),
-    })))
-    const kept = input.store.loadEngrams(file).length
-    if (kept !== input.units.length) {
-      throw new Error(`the store kept ${kept} of ${input.units.length} saved units for ${input.questionId}; refusing to score it`)
+    const queries = [input.query, ...(input.extraQueries ?? []).filter(q => q && q !== input.query)]
+    const lists: Array<Array<{ key: string; e: Recalled }>> = []
+    let remoteState: string | null = null
+    const run = async (p: PlurLike, q: string, tag: string) => {
+      const r = await recallChecked(p, q, input)
+      remoteState ??= r.remote
+      lists.push(r.engrams.map(e => ({ key: `${tag}:${e.id}`, e })))
     }
-    plur = new input.Plur({ path: dir, autoDiscover: false })
-    const res = await plur.recallHybridWithMeta(input.query, {
-      limit: input.topK,
-      rerank: input.rerank,
-      deadline_ms: NO_DEADLINE_MS,
-    })
-    if (res.degraded_reason || (res.mode && res.mode !== 'hybrid')) {
-      throw new Error(`package recall came back degraded (mode=${String(res.mode)}${res.degraded_reason ? `, ${res.degraded_reason}` : ''}) for ${input.questionId}; refusing to score it`)
+    const main = open(input.units, 'ENG-PQ')
+    for (const q of queries) {
+      await run(main, q, 'm')
     }
-    if (input.rerank && !(typeof res.reranked === 'number' && res.reranked > 0)) {
-      throw new Error(`rerank was requested but the result was not reranked (reranked=${String(res.reranked)}) for ${input.questionId}; the reranker fell back to fused order`)
+    if (input.profileUnits && input.profileUnits.length > 0) {
+      const prof = open(input.profileUnits, 'ENG-PF')
+      for (const q of queries) {
+        await run(prof, q, 'p')
+      }
     }
-    if (res.local_complete === false) {
-      throw new Error(`package recall reported an incomplete local result for ${input.questionId}; refusing to score it`)
-    }
+    const ranked = lists.length === 1 ? lists[0] : rrfFuse(lists, x => x.key)
     const rankedSessions: number[] = []
     const statements: string[] = []
-    for (const e of res.engrams.slice(0, input.topK)) {
+    for (const { e } of ranked.slice(0, input.topK)) {
       const s = sessionFromSource(e.source, input.questionId)
       if (s === null) {
         throw new Error(`cannot map recalled engram ${e.id} (source=${String(e.source)}) back to a session of ${input.questionId}`)
@@ -114,9 +156,13 @@ export async function packageSearch(input: PackageSearchInput): Promise<PackageS
       rankedSessions.push(s)
       statements.push((e.statement ?? '').trim())
     }
-    return { rankedSessions, statements, remoteState: res.remote?.state ?? null }
+    return { rankedSessions, statements, remoteState }
   } finally {
-    try { await plur?.close?.() } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+    try {
+      for (const p of plurs) await p.close?.()
+    } finally {
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true })
+    }
   }
 }
 
